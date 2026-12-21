@@ -1,9 +1,11 @@
 # pacepilot-ai (**VayuFit**)
 
 [![CI](https://github.com/heyrritesh/pacepilot-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/heyrritesh/pacepilot-ai/actions/workflows/ci.yml)
+[![Live App](https://img.shields.io/badge/live-pacepilot--ai.vercel.app-C8FF00?logo=vercel&logoColor=black)](https://pacepilot-ai.vercel.app)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
+**Live Dashboard:** https://pacepilot-ai.vercel.app  
 **VayuFit** is a hybrid strength & endurance AI fitness coach built with **Python**, **PostgreSQL**, **Upstash Redis / QStash**, **Google Gemini**, **Telegram**, and a built-in **tactical dark-mode HUD web dashboard**.
 
 It works out of the box in **Strava-Free mode** (`STRAVA_ENABLED=false`) — paste a Hevy workout, type a 1-line run (`Run 5.2 km in 29 min avg hr 150`), or drop a `.gpx`/`.tcx` file from either the browser or Telegram. Optional Strava API/webhook ingestion can be enabled at any time. **All arithmetic (volume, e1RM, PRs, HR zones, decoupling, ACWR, push/pull ratio) is computed deterministically in plain Python — the LLM only interprets precomputed numbers and never calculates them.**
