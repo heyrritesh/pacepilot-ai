@@ -22,7 +22,9 @@ from app.models.agent_io import OrchestratorOutput
 from app.models.enums import FocusType
 from app.models.session import EntityRef, FocusRef, LastChart, Turn
 from app.models.workout import EnduranceWorkoutContext, StrengthWorkoutContext
+from app.parsers.gpx_tcx import parse_activity_file
 from app.parsers.hevy_strava_description import parse_hevy_strava_description
+from app.parsers.quick_run import looks_like_strength_workout, parse_quick_run
 from app.security.auth import verify_qstash_signature
 from app.storage.db import Database
 from app.storage.event_log import EventLog
@@ -69,7 +71,8 @@ class TokenStoreLike(Protocol):
 class WorkerDeps:
     owner_chat_id: int
     training_goal_default: str
-    strava: StravaLike
+    strava: StravaLike | None
+    telegram: TelegramLike
     telegram: TelegramLike
     orchestrator: OrchestratorAgent
     strength_analyst: StrengthAnalystAgent
@@ -165,6 +168,9 @@ def _meets_briefing_threshold(activity: dict[str, Any], deps: WorkerDeps) -> boo
 def process_strava_activity(payload: dict[str, Any], deps: WorkerDeps) -> None:
     if payload.get("aspect_type") == "delete":
         return
+    if deps.strava is None:
+        logger.warning("Received strava_activity event while Strava integration is disabled.")
+        return
 
     activity = deps.strava.get_activity(int(payload["object_id"]))
     if not _meets_briefing_threshold(activity, deps):
@@ -242,14 +248,30 @@ def _run_strength_briefing(activity: dict[str, Any], deps: WorkerDeps) -> None:
     _persist_briefing(deps, context.strava_activity_id, message_ids, analysis_text)
 
 
-def _run_endurance_briefing(activity: dict[str, Any], deps: WorkerDeps) -> None:
+def _run_endurance_briefing(
+    activity: dict[str, Any],
+    deps: WorkerDeps,
+    *,
+    streams_override: dict[str, Any] | None = None,
+    laps_override: list[dict[str, Any]] | None = None,
+) -> None:
     activity_id = int(activity["id"])
     start_time = datetime.fromisoformat(activity["start_date"].replace("Z", "+00:00"))
-    streams = deps.strava.get_activity_streams(
-        activity_id,
-        ["time", "heartrate", "distance", "altitude", "velocity_smooth", "cadence", "grade_smooth", "moving"],
-    )
-    laps = deps.strava.get_activity_laps(activity_id)
+    if streams_override is not None:
+        streams = streams_override
+    elif deps.strava is not None:
+        streams = deps.strava.get_activity_streams(
+            activity_id,
+            ["time", "heartrate", "distance", "altitude", "velocity_smooth", "cadence", "grade_smooth", "moving"],
+        )
+    else:
+        streams = {}
+    if laps_override is not None:
+        laps = laps_override
+    elif deps.strava is not None:
+        laps = deps.strava.get_activity_laps(activity_id)
+    else:
+        laps = []
     profile = deps.profile_repo.get()
 
     load_window = _safe_load_window(deps, before=start_time, exclude_activity_id=activity_id)
@@ -426,13 +448,18 @@ def process_telegram_non_owner(payload: dict[str, Any], deps: WorkerDeps) -> Non
 
 
 def process_telegram_update(update: dict[str, Any], deps: WorkerDeps) -> None:
-    message = update.get("message") or (update.get("callback_query") or {}).get("message")
+    raw_msg = update.get("message")
+    message = raw_msg or (update.get("callback_query") or {}).get("message")
     if message is None:
         return
     chat_id = int(message["chat"]["id"])
-    text = (update.get("message") or {}).get("text", "") or ""
+    document = (raw_msg or {}).get("document")
+    text = (raw_msg or {}).get("text", "") or ""
     callback_data = (update.get("callback_query") or {}).get("data")
 
+    if document:
+        _handle_document_upload(document, chat_id, deps, update_id=update.get("update_id"))
+        return
     if text.startswith("/"):
         _handle_command(text, chat_id, deps)
         return
@@ -440,7 +467,82 @@ def process_telegram_update(update: dict[str, Any], deps: WorkerDeps) -> None:
         _handle_callback(callback_data, chat_id, deps)
         return
 
+    # Direct Strava-free ingestion: pasted Hevy workout or 1-line run/walk/ride log.
+    if looks_like_strength_workout(text):
+        _handle_pasted_strength_workout(text, chat_id, deps, update_id=update.get("update_id"))
+        return
+
+    quick_run = parse_quick_run(text, activity_id=_synthetic_activity_id(update.get("update_id")))
+    if quick_run is not None:
+        activity, streams, laps = quick_run
+        _run_endurance_briefing(activity, deps, streams_override=streams, laps_override=laps)
+        return
+
     _handle_conversation_turn(text, chat_id, deps)
+
+
+def _synthetic_activity_id(update_id: Any = None) -> int:
+    if update_id is not None:
+        return 9_000_000_000 + int(update_id)
+    return int(datetime.now(timezone.utc).timestamp() * 1000)
+
+
+def _handle_pasted_strength_workout(
+    text: str,
+    chat_id: int,
+    deps: WorkerDeps,
+    *,
+    update_id: Any = None,
+) -> None:
+    first_line = next((line.strip() for line in text.splitlines() if line.strip() and "hevy" not in line.lower()), "Strength Session")
+    title = first_line[:60] if not looks_like_strength_workout(first_line) else "Strength Session"
+    now = datetime.now(timezone.utc)
+    activity = {
+        "id": _synthetic_activity_id(update_id),
+        "name": title,
+        "sport_type": "WeightTraining",
+        "type": "WeightTraining",
+        "start_date": now.isoformat().replace("+00:00", "Z"),
+        "elapsed_time": 3600,
+        "moving_time": 3600,
+        "description": text,
+        "source": "telegram_paste",
+    }
+    _run_strength_briefing(activity, deps)
+
+
+def _handle_document_upload(
+    document: dict[str, Any],
+    chat_id: int,
+    deps: WorkerDeps,
+    *,
+    update_id: Any = None,
+) -> None:
+    filename = str(document.get("file_name") or "")
+    if not filename.lower().endswith((".gpx", ".tcx")):
+        deps.telegram.send_markdown(
+            chat_id,
+            "Unsupported file type. Send a `.gpx` or `.tcx` workout export, paste a Hevy workout, or type e.g. `Run 5 km in 28 min`.",
+        )
+        return
+    get_path = getattr(deps.telegram, "get_file_path", None)
+    download = getattr(deps.telegram, "download_file", None)
+    if not callable(get_path) or not callable(download):
+        deps.telegram.send_markdown(chat_id, "File download is unavailable in this environment.")
+        return
+    try:
+        file_path = get_path(str(document["file_id"]))
+        raw_bytes = download(file_path)
+        activity, streams, laps = parse_activity_file(
+            raw_bytes,
+            filename,
+            activity_id=_synthetic_activity_id(update_id),
+        )
+    except Exception as exc:
+        logger.exception("Failed parsing uploaded workout file %s.", filename)
+        deps.telegram.send_markdown(chat_id, f"Could not parse `{filename}`: {exc}")
+        return
+    _run_endurance_briefing(activity, deps, streams_override=streams, laps_override=laps)
 
 
 def _handle_command(text: str, chat_id: int, deps: WorkerDeps) -> None:
@@ -451,13 +553,18 @@ def _handle_command(text: str, chat_id: int, deps: WorkerDeps) -> None:
     if command == "/start":
         deps.telegram.send_markdown(
             chat_id,
-            "👋 I'm **VayuFit**. I'll analyze every completed Strava run or lifting session "
-            "automatically, then hold a 30-minute coaching conversation about it. Try `/help` for commands.",
+            "👋 I'm **VayuFit** (Strava-free mode ready).\n\n"
+            "How to log workouts right here:\n"
+            "- **Lift:** Paste your Hevy workout text (or `Bench Press` / `80 kg x 8`)\n"
+            "- **Run/Walk:** Type e.g. `Run 5.2 km in 29 min` (optional `avg hr 152`)\n"
+            "- **GPS File:** Send a `.gpx` or `.tcx` file as a document\n\n"
+            "After each briefing, ask me anything about it for 30 minutes. Try `/help` for commands.",
         )
     elif command == "/help":
         deps.telegram.send_markdown(
             chat_id,
             "**VayuFit Commands**\n"
+            "- Paste a workout / send `.gpx` or `.tcx` / type `Run 5 km in 28 min`\n"
             "- `/last` — re-analyze your most recent workout\n"
             "- `/week` — trailing 7-day volume, distance, and sessions\n"
             "- `/pr` — recent personal records\n"
@@ -493,10 +600,18 @@ def _handle_last_command(chat_id: int, deps: WorkerDeps) -> None:
     if activity_id is None:
         deps.telegram.send_markdown(
             chat_id,
-            "Nothing logged yet — once a Strava workout syncs, `/last` will re-send its briefing.",
+            "Nothing logged yet — paste a lifting workout, type `Run 5 km in 28 min`, or send a `.gpx`/`.tcx` file.",
         )
         return
-    activity = deps.strava.get_activity(activity_id)
+    activity = None
+    get_raw = getattr(deps.exercise_history, "get_activity_raw", None)
+    if callable(get_raw):
+        activity = get_raw(activity_id)
+    if (not activity or not activity.get("start_date")) and deps.strava is not None:
+        activity = deps.strava.get_activity(activity_id)
+    if not activity or not activity.get("start_date"):
+        deps.telegram.send_markdown(chat_id, "Latest workout payload has expired or is unavailable.")
+        return
     sport_type = activity.get("sport_type") or activity.get("type")
     if sport_type == "WeightTraining":
         _run_strength_briefing(activity, deps)

@@ -42,6 +42,8 @@ def build_token_store(settings: Settings, db: Database) -> PostgresTokenStore:
 
 
 def build_strava_client(settings: Settings, db: Database, redis: UpstashRedis) -> StravaClient:
+    if not settings.strava_enabled or not settings.strava_client_id or not settings.strava_client_secret:
+        raise ValueError("Strava client requested but STRAVA_ENABLED is false or credentials are missing.")
     return StravaClient(
         client_id=settings.strava_client_id,
         client_secret=settings.strava_client_secret,
@@ -69,7 +71,7 @@ def build_worker_deps(settings: Settings) -> WorkerDeps:
     return WorkerDeps(
         owner_chat_id=settings.telegram_owner_chat_id,
         training_goal_default=settings.training_goal,
-        strava=build_strava_client(settings, db, redis),
+        strava=build_strava_client(settings, db, redis) if settings.strava_enabled else None,
         telegram=TelegramClient(settings.telegram_bot_token),
         orchestrator=OrchestratorAgent(gemini, settings.gemini_model_orchestrator),
         strength_analyst=StrengthAnalystAgent(gemini, settings.gemini_model_analyst),

@@ -51,12 +51,23 @@ def create_app(
 
     def _route_get(path: str, environ: dict[str, Any]) -> WebResponse:
         if path == "/api/health":
-            return WebResponse.json(200, {"status": "ok", "service": "vayufit"})
+            return WebResponse.json(
+                200,
+                {
+                    "status": "ok",
+                    "service": "vayufit",
+                    "strava_enabled": bool(getattr(cfg, "strava_enabled", True)),
+                },
+            )
 
         if path == "/api/webhook/strava":
+            if not getattr(cfg, "strava_enabled", True):
+                return WebResponse.json(200, {"status": "strava_disabled"})
             return strava_webhook.handle_get(read_query(environ), verify_token=cfg.strava_verify_token)
 
         if path == "/api/oauth/strava/callback":
+            if not getattr(cfg, "strava_enabled", True):
+                return WebResponse.json(404, {"error": "strava integration disabled"})
             return oauth_callback.handle_get(
                 read_query(environ),
                 consume_state=lambda state: consume_oauth_state(_redis, state),
@@ -82,6 +93,8 @@ def create_app(
 
     def _route_post(path: str, environ: dict[str, Any]) -> WebResponse:
         if path == "/api/webhook/strava":
+            if not getattr(cfg, "strava_enabled", True):
+                return WebResponse.json(200, {"status": "strava_disabled"})
             return strava_webhook.handle_post(
                 read_body(environ),
                 expected_subscription_id=cfg.strava_subscription_id if cfg.strava_subscription_id is not None else -1,

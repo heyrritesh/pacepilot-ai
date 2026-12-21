@@ -117,3 +117,31 @@ class TelegramClient:
 
     def get_me(self) -> dict[str, Any]:
         return self._post("getMe", json={})
+
+    def get_file_path(self, file_id: str) -> str:
+        res = self._post("getFile", json={"file_id": file_id})
+        if not res.get("ok") or not res.get("result", {}).get("file_path"):
+            raise RuntimeError(f"Telegram getFile failed: {res}")
+        return str(res["result"]["file_path"])
+
+    def download_file(self, file_path: str) -> bytes:
+        bot_token = self._base.rsplit("/bot", 1)[-1]
+        url = f"https://api.telegram.org/file/bot{bot_token}/{file_path.lstrip('/')}"
+        response = self._http.get(url)
+        response.raise_for_status()
+        return response.content
+
+    def get_updates(self, *, offset: int | None = None, timeout: int = 25) -> dict[str, Any]:
+        """Long-polling helper for running Strava-free mode locally before Vercel deploy."""
+        payload: dict[str, Any] = {
+            "timeout": timeout,
+            "allowed_updates": ["message", "callback_query"],
+        }
+        if offset is not None:
+            payload["offset"] = offset
+        response = self._http.post(
+            f"{self._base}/getUpdates",
+            json=payload,
+            timeout=timeout + 10.0,
+        )
+        return response.json()

@@ -1,15 +1,15 @@
 """Centralized application configuration for VayuFit (pacepilot-ai).
 
-This is the single place where environment variables are read. Call
-`get_settings()` at entrypoint startup so missing or invalid variables fail fast
-during cold start rather than mid-request.
+Strava is optional (`STRAVA_ENABLED=false` by default) so VayuFit runs
+completely free using Telegram workout paste, 1-line run logs, and `.gpx`/`.tcx`
+uploads. Enable `STRAVA_ENABLED=true` only if you have a Strava API app.
 """
 from __future__ import annotations
 
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,11 +25,12 @@ class Settings(BaseSettings):
     telegram_webhook_secret: str
     telegram_owner_chat_id: int
 
-    # ── Strava ────────────────────────────────────────────────────────────────
-    strava_client_id: str
-    strava_client_secret: str
-    strava_verify_token: str
-    strava_athlete_id: int
+    # ── Strava (Optional — set STRAVA_ENABLED=true to use Strava API/webhooks) ─
+    strava_enabled: bool = False
+    strava_client_id: str | None = None
+    strava_client_secret: str | None = None
+    strava_verify_token: str | None = None
+    strava_athlete_id: int | None = None
     strava_api_base: str = "https://www.strava.com/api/v3"
     strava_subscription_id: int | None = None
 
@@ -49,7 +50,7 @@ class Settings(BaseSettings):
     qstash_next_signing_key: str
 
     # ── Application & Security ────────────────────────────────────────────────
-    app_url: str
+    app_url: str = ""
     encryption_key: str
     internal_api_secret: str
     session_ttl_seconds: int = 1800
@@ -69,7 +70,11 @@ class Settings(BaseSettings):
     training_goal: str = "Hybrid — lifting + running, general fitness"
 
     @field_validator(
+        "strava_client_id",
+        "strava_client_secret",
+        "strava_verify_token",
         "strava_subscription_id",
+        "strava_athlete_id",
         "max_hr",
         "resting_hr",
         "lthr",
@@ -95,7 +100,7 @@ class Settings(BaseSettings):
             )
         return value
 
-    @field_validator("telegram_webhook_secret", "strava_verify_token", "internal_api_secret")
+    @field_validator("telegram_webhook_secret", "internal_api_secret")
     @classmethod
     def _validate_min_secret_length(cls, value: str) -> str:
         if len(value) < 16:
@@ -108,6 +113,21 @@ class Settings(BaseSettings):
         if value <= 0:
             raise ValueError("Must be a positive integer.")
         return value
+
+    @model_validator(mode="after")
+    def _validate_strava_when_enabled(self) -> Settings:
+        if not self.strava_enabled:
+            return self
+        missing = [
+            name
+            for name in ("strava_client_id", "strava_client_secret", "strava_verify_token", "strava_athlete_id")
+            if getattr(self, name) in (None, "")
+        ]
+        if missing:
+            raise ValueError(f"STRAVA_ENABLED=true requires: {', '.join(missing)}")
+        if self.strava_verify_token and len(self.strava_verify_token) < 16:
+            raise ValueError("STRAVA_VERIFY_TOKEN must be at least 16 characters long.")
+        return self
 
 
 @lru_cache

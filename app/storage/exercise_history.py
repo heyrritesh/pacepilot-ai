@@ -145,6 +145,17 @@ class ExerciseHistoryRepo:
             row = conn.execute("SELECT strava_id FROM activities ORDER BY start_date DESC LIMIT 1").fetchone()
         return int(row[0]) if row else None
 
+    def get_activity_raw(self, activity_id: int) -> dict[str, Any] | None:
+        """Fetch stored `raw_json` so `/last` works without Strava API access."""
+        with self._db.connection() as conn:
+            row = conn.execute(
+                "SELECT raw_json FROM activities WHERE strava_id = %s",
+                (activity_id,),
+            ).fetchone()
+        if not row or not row[0]:
+            return None
+        return dict(row[0]) if isinstance(row[0], dict) else json.loads(row[0])
+
     def get_recent_prs(self, limit: int = 10) -> list[dict[str, Any]]:
         """Fetch the most recently achieved PR rows for `/pr`."""
         with self._db.connection() as conn:
