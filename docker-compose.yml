@@ -1,0 +1,34 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: vayufit-postgres
+    environment:
+      POSTGRES_DB: vayufit
+      POSTGRES_USER: vayufit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vayufit_local_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - vayufit_pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vayufit"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    container_name: vayufit-app
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://vayufit:${POSTGRES_PASSWORD:-vayufit_local_dev}@postgres:5432/vayufit
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  vayufit_pgdata:
