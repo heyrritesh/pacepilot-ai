@@ -5,7 +5,7 @@ import logging
 import re
 
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b\d{8,10}:AA[\w-]{25,40}\b"),  # Telegram bot token
+    re.compile(r"(?:bot)?\d{8,10}:AA[\w-]{25,40}"),  # Telegram bot token (including in bot<token> URLs)
     re.compile(r"\bAIza[\w-]{30,45}\b"),          # Google / Gemini API key
     re.compile(r"\b[0-9a-f]{40}\b"),              # Strava secret / 40-char hex token
     re.compile(r"\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\b"),  # JWT
@@ -33,12 +33,13 @@ class RedactingFilter(logging.Filter):
         if record.args:
             if isinstance(record.args, dict):
                 record.args = {
-                    k: redact(v) if isinstance(v, str) else v
+                    k: redact(str(v)) if not isinstance(v, (int, float)) else v
                     for k, v in record.args.items()
                 }
             else:
                 record.args = tuple(
-                    redact(a) if isinstance(a, str) else a for a in record.args
+                    redact(str(a)) if not isinstance(a, (int, float)) else a
+                    for a in record.args
                 )
         return True
 
@@ -52,3 +53,6 @@ def configure_logging(level: str = "INFO") -> None:
     )
     handler.addFilter(RedactingFilter())
     root.handlers = [handler]
+    # Prevent httpx from logging full Telegram bot URLs (which embed the bot token) at INFO.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
