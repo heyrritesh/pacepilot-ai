@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import base64
 import csv
+import html
 import io
 import json
 import logging
+import re
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -41,10 +43,13 @@ def is_authorized(headers: dict[str, str], expected_password: str | None) -> boo
     return constant_time_eq(provided, expected_password)
 
 
-def handle_ui_get() -> WebResponse:
+def handle_ui_get(*, bot_username: str | None = None) -> WebResponse:
+    clean = re.sub(r"[^A-Za-z0-9_]", "", (bot_username or "").lstrip("@"))
+    bot_handle = html.escape(f"@{clean}") if clean else "Telegram bot"
+    rendered = DASHBOARD_HTML.replace("__BOT_HANDLE__", bot_handle)
     return WebResponse(
         status=200,
-        body=DASHBOARD_HTML.encode("utf-8"),
+        body=rendered.encode("utf-8"),
         content_type="text/html; charset=utf-8",
     )
 

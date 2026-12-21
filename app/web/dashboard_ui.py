@@ -257,7 +257,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <span id="connStatus" class="flex items-center gap-1.5">
           <span class="w-1.5 h-1.5 rounded-full bg-amberWarn"></span>CONNECTING
         </span>
-        <span>@vayufit_bot</span>
+        <span>__BOT_HANDLE__</span>
       </div>
     </div>
   </aside>
@@ -671,7 +671,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div class="flex items-center gap-2 min-w-0">
               <span class="w-2 h-2 rounded-full bg-lime hud-pulse shrink-0"></span>
               <span class="text-sm font-semibold truncate">VayuFit AI Coach</span>
-              <span id="chatFocusChip" class="font-mono text-[10px] px-2 py-0.5 rounded bg-elevated border border-hairline text-txtMuted truncate">Synced w/ @vayufit_bot</span>
+              <span id="chatFocusChip" class="font-mono text-[10px] px-2 py-0.5 rounded bg-elevated border border-hairline text-txtMuted truncate">Synced w/ __BOT_HANDLE__</span>
             </div>
             <button onclick="forgetChat()" class="font-mono text-[10px] text-txtMuted hover:text-danger shrink-0">Clear 30m Session</button>
           </div>
@@ -865,7 +865,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="space-y-2.5 text-xs">
         <div class="p-3 rounded-md bg-canvas border border-hairline"><div class="font-semibold text-lime font-mono">01 · Interactive Muscle Map</div><p class="text-txtSecondary mt-0.5">Click any Front/Back muscle region or day on the 12-week heatmap to inspect volume and cross-filter your log.</p></div>
         <div class="p-3 rounded-md bg-canvas border border-hairline"><div class="font-semibold text-lime font-mono">02 · Live AI Coaching</div><p class="text-txtSecondary mt-0.5">Paste a Hevy workout, type a 1-line run, or drop a <code>.gpx/.tcx</code> file to compute pure-Python metrics + Gemini analysis.</p></div>
-        <div class="p-3 rounded-md bg-canvas border border-hairline"><div class="font-semibold text-lime font-mono">03 · Synced w/ Telegram</div><p class="text-txtSecondary mt-0.5">Everything shares PostgreSQL and the 30-min Redis chat session with <strong>@vayufit_bot</strong>.</p></div>
+        <div class="p-3 rounded-md bg-canvas border border-hairline"><div class="font-semibold text-lime font-mono">03 · Synced w/ Telegram</div><p class="text-txtSecondary mt-0.5">Everything shares PostgreSQL and the 30-min Redis chat session with <strong>__BOT_HANDLE__</strong>.</p></div>
         <div class="p-3 rounded-md bg-canvas border border-hairline"><div class="font-semibold text-lime font-mono">04 · Command Palette</div><p class="text-txtSecondary mt-0.5">Press <code>Ctrl+K</code> / <code>⌘K</code> anytime to jump between tabs, export CSV/JSON, or switch Desktop/Mobile preview.</p></div>
       </div>
       <button onclick="dismissGuide()" class="w-full py-2.5 rounded-md bg-lime text-canvas font-semibold text-xs">Got It — Enter HUD</button>
@@ -1474,7 +1474,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     function renderChatTurns(turns, focus) {
-      document.getElementById('chatFocusChip').textContent = focus ? `Focus: ${focus}` : 'Synced w/ @vayufit_bot';
+      document.getElementById('chatFocusChip').textContent = focus ? `Focus: ${focus}` : 'Synced w/ __BOT_HANDLE__';
       const box = document.getElementById('chatMessages');
       if (!turns || !turns.length) {
         box.innerHTML = '<div class="text-xs text-txtMuted text-center py-8">Ask VayuFit about your latest workout, PRs, or weekly load.</div>';

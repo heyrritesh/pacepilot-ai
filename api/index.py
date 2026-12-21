@@ -56,13 +56,30 @@ def create_app(
     )
     _muscle_resolver = getattr(_worker_deps, "muscle_resolver", None)
     _dashboard_password = getattr(cfg, "dashboard_password", None)
+    _bot_username_cache: dict[str, str | None] = {"resolved": None, "done": None}
+
+    def _get_bot_username() -> str | None:
+        if _bot_username_cache["done"]:
+            return _bot_username_cache["resolved"]
+        get_me = getattr(_telegram, "get_me", None)
+        if not callable(get_me):
+            _bot_username_cache["done"] = "1"
+            return None
+        try:
+            info = get_me()
+            uname = info.get("result", {}).get("username") if isinstance(info, dict) and info.get("ok") else None
+            _bot_username_cache["resolved"] = str(uname).lstrip("@") if uname else None
+        except Exception:
+            _bot_username_cache["resolved"] = None
+        _bot_username_cache["done"] = "1"
+        return _bot_username_cache["resolved"]
 
     def _check_cron_auth(headers: dict[str, str]) -> bool:
         return constant_time_eq(headers.get("Authorization", ""), f"Bearer {cfg.internal_api_secret}")
 
     def _route_get(path: str, environ: dict[str, Any]) -> WebResponse:
         if path in {"/", "/dashboard"}:
-            return dashboard.handle_ui_get()
+            return dashboard.handle_ui_get(bot_username=_get_bot_username())
 
         if path.startswith("/api/dashboard/"):
             return dashboard.handle_api_get(

@@ -287,3 +287,24 @@ def test_dashboard_chat_lifecycle():
 
     st, body = _wsgi_call(app, "GET", "/api/dashboard/chat/history")
     assert st == 200 and json.loads(body)["turns"] == []
+
+
+def test_dashboard_injects_dynamic_bot_handle():
+    fake_tg = SimpleNamespace(get_me=lambda: {"ok": True, "result": {"username": "CustomCoach_bot"}})
+    deps = SimpleNamespace(profile_repo=_FakeProfileRepo(), exercise_history=_FakeHistory(), muscle_resolver=None)
+    app = create_app(
+        settings=make_test_settings(dashboard_password=None),
+        db=object(),
+        redis=FakeRedis(),
+        event_log=FakeEventLog(),
+        queue=object(),
+        token_store=object(),
+        telegram=fake_tg,
+        worker_deps=deps,
+        dashboard_repo=_FakeDashboardRepo(),
+    )
+    st, html = _wsgi_call(app, "GET", "/")
+    assert st == 200
+    assert b"@CustomCoach_bot" in html
+    assert b"__BOT_HANDLE__" not in html
+    assert b"@vayufit_bot" not in html.lower()
