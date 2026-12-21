@@ -35,9 +35,9 @@ class Settings(BaseSettings):
 
     # ── Gemini ────────────────────────────────────────────────────────────────
     gemini_api_key: str
-    gemini_model_orchestrator: str = "gemini-2.5-flash-lite"
-    gemini_model_analyst: str = "gemini-2.5-flash"
-    gemini_model_conversation: str = "gemini-2.5-flash"
+    gemini_model_orchestrator: str = "gemini-3.1-flash-lite"
+    gemini_model_analyst: str = "gemini-3.5-flash-lite"
+    gemini_model_conversation: str = "gemini-3.5-flash-lite"
     gemini_daily_call_cap: int = 200
 
     # ── Storage & Queue ───────────────────────────────────────────────────────
