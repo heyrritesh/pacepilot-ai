@@ -1,0 +1,298 @@
+"""Read-only analytics queries powering the VayuFit web dashboard."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from app.storage.db import Database
+
+
+class DashboardRepo:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def get_overview(self) -> dict[str, Any]:
+        since_7d = datetime.now(timezone.utc) - timedelta(days=7)
+        with self._db.connection() as conn:
+            vol_7d = conn.execute(
+                """
+                SELECT COALESCE(SUM(m.metric_value), 0)
+                FROM metrics m
+                JOIN activities a ON a.strava_id = m.source_id
+                WHERE m.source_type = 'activity'
+                  AND m.metric_key = 'total_volume_kg'
+                  AND a.start_date >= %s
+                """,
+                (since_7d,),
+            ).fetchone()
+            dist_7d = conn.execute(
+                """
+                SELECT COALESCE(SUM(m.metric_value), 0)
+                FROM metrics m
+                JOIN activities a ON a.strava_id = m.source_id
+                WHERE m.source_type = 'activity'
+                  AND m.metric_key = 'distance_m'
+                  AND a.sport_type != 'WeightTraining'
+                  AND a.start_date >= %s
+                """,
+                (since_7d,),
+            ).fetchone()
+            sessions_7d = conn.execute(
+                "SELECT COUNT(*) FROM activities WHERE start_date >= %s",
+                (since_7d,),
+            ).fetchone()
+            total_activities = conn.execute("SELECT COUNT(*) FROM activities").fetchone()
+            total_prs = conn.execute("SELECT COUNT(*) FROM personal_records").fetchone()
+            profile_row = conn.execute(
+                "SELECT training_goal, max_hr, resting_hr, lthr, bodyweight_kg, weight_unit, distance_unit "
+                "FROM athlete_profile WHERE id = 1"
+            ).fetchone()
+
+        return {
+            "volume_7d_kg": float(vol_7d[0]) if vol_7d and vol_7d[0] is not None else 0.0,
+            "distance_7d_km": (float(dist_7d[0]) if dist_7d and dist_7d[0] is not None else 0.0) / 1000.0,
+            "sessions_7d": int(sessions_7d[0]) if sessions_7d and sessions_7d[0] is not None else 0,
+            "total_activities": int(total_activities[0]) if total_activities else 0,
+            "total_prs": int(total_prs[0]) if total_prs else 0,
+            "profile": {
+                "training_goal": profile_row[0] if profile_row else "Hybrid — lifting + running, general fitness",
+                "max_hr": profile_row[1] if profile_row else None,
+                "resting_hr": profile_row[2] if profile_row else None,
+                "lthr": profile_row[3] if profile_row else None,
+                "bodyweight_kg": profile_row[4] if profile_row else None,
+                "weight_unit": profile_row[5] if profile_row else "kg",
+                "distance_unit": profile_row[6] if profile_row else "km",
+            },
+        }
+
+    def list_activities(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.strava_id,
+                       a.sport_type,
+                       a.title,
+                       a.start_date,
+                       a.duration_s,
+                       (SELECT m.metric_value FROM metrics m
+                         WHERE m.source_type = 'activity' AND m.source_id = a.strava_id
+                           AND m.metric_key = 'total_volume_kg' LIMIT 1) AS total_volume_kg,
+                       (SELECT m.metric_value FROM metrics m
+                         WHERE m.source_type = 'activity' AND m.source_id = a.strava_id
+                           AND m.metric_key = 'distance_m' LIMIT 1) AS distance_m,
+                       (SELECT COUNT(*) FROM personal_records p WHERE p.source_id = a.strava_id) AS pr_count
+                FROM activities a
+                ORDER BY a.start_date DESC
+                LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+
+        return [
+            {
+                "id": int(r[0]),
+                "sport_type": r[1],
+                "title": r[2],
+                "start_date": r[3].isoformat() if r[3] else "",
+                "duration_s": int(r[4] or 0),
+                "total_volume_kg": float(r[5]) if r[5] is not None else None,
+                "distance_km": (float(r[6]) / 1000.0) if r[6] is not None else None,
+                "pr_count": int(r[7] or 0),
+            }
+            for r in rows
+        ]
+
+    def get_activity_detail(self, activity_id: int) -> dict[str, Any] | None:
+        with self._db.connection() as conn:
+            row = conn.execute(
+                "SELECT strava_id, sport_type, title, start_date, duration_s FROM activities WHERE strava_id = %s",
+                (activity_id,),
+            ).fetchone()
+            if row is None:
+                return None
+
+            sets_rows = conn.execute(
+                """
+                SELECT exercise_name, set_index, set_type, weight_kg, reps
+                FROM exercise_sets
+                WHERE strava_id = %s
+                ORDER BY id ASC
+                """,
+                (activity_id,),
+            ).fetchall()
+            metrics_rows = conn.execute(
+                """
+                SELECT metric_key, metric_value
+                FROM metrics
+                WHERE source_type = 'activity' AND source_id = %s
+                ORDER BY metric_key
+                """,
+                (activity_id,),
+            ).fetchall()
+            pr_rows = conn.execute(
+                """
+                SELECT exercise_template_key, record_type, value
+                FROM personal_records
+                WHERE source_id = %s
+                ORDER BY id ASC
+                """,
+                (activity_id,),
+            ).fetchall()
+            briefing_row = conn.execute(
+                """
+                SELECT analysis_text, sent_at
+                FROM briefings
+                WHERE source_id = %s
+                ORDER BY sent_at DESC
+                LIMIT 1
+                """,
+                (activity_id,),
+            ).fetchone()
+
+        return {
+            "id": int(row[0]),
+            "sport_type": row[1],
+            "title": row[2],
+            "start_date": row[3].isoformat() if row[3] else "",
+            "duration_s": int(row[4] or 0),
+            "sets": [
+                {
+                    "exercise_name": s[0],
+                    "set_index": int(s[1]),
+                    "set_type": s[2],
+                    "weight_kg": float(s[3]),
+                    "reps": int(s[4]),
+                }
+                for s in sets_rows
+            ],
+            "metrics": {m[0]: float(m[1]) for m in metrics_rows},
+            "prs": [
+                {"exercise_key": p[0], "record_type": p[1], "value": float(p[2])}
+                for p in pr_rows
+            ],
+            "analysis_text": briefing_row[0] if briefing_row else None,
+            "briefed_at": briefing_row[1].isoformat() if briefing_row and briefing_row[1] else None,
+        }
+
+    def list_prs(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT exercise_template_key, record_type, value, achieved_at, source_id
+                FROM personal_records
+                ORDER BY achieved_at DESC
+                LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "exercise_key": r[0],
+                "exercise_label": (
+                    "Session Total" if r[0] == "__session__" else str(r[0]).replace("_", " ").title()
+                ),
+                "record_type": r[1],
+                "value": float(r[2]),
+                "achieved_at": r[3].isoformat() if r[3] else "",
+                "activity_id": int(r[4]),
+            }
+            for r in rows
+        ]
+
+    def list_exercises(self) -> list[dict[str, str]]:
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT exercise_template_key, MIN(exercise_name)
+                FROM exercise_sets
+                GROUP BY exercise_template_key
+                ORDER BY MIN(exercise_name)
+                """
+            ).fetchall()
+        return [{"key": r[0], "name": r[1]} for r in rows]
+
+    def get_volume_trend(self, limit: int = 24) -> list[dict[str, Any]]:
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.start_date, a.title, m.metric_value
+                FROM metrics m
+                JOIN activities a ON a.strava_id = m.source_id
+                WHERE m.source_type = 'activity' AND m.metric_key = 'total_volume_kg'
+                ORDER BY a.start_date DESC
+                LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "date": r[0].strftime("%Y-%m-%d") if r[0] else "",
+                "title": r[1],
+                "volume_kg": float(r[2]),
+            }
+            for r in reversed(rows)
+        ]
+
+    def get_exercise_e1rm_series(self, exercise_key: str, limit: int = 24) -> list[dict[str, Any]]:
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.start_date,
+                       MAX(es.weight_kg * (1.0 + es.reps / 30.0)) AS best_e1rm,
+                       MAX(es.weight_kg) AS top_weight
+                FROM exercise_sets es
+                JOIN activities a ON a.strava_id = es.strava_id
+                WHERE es.exercise_template_key = %s
+                  AND es.set_type != 'warmup'
+                  AND es.reps > 0
+                  AND es.reps <= 12
+                GROUP BY a.strava_id, a.start_date
+                ORDER BY a.start_date DESC
+                LIMIT %s
+                """,
+                (exercise_key, limit),
+            ).fetchall()
+        return [
+            {
+                "date": r[0].strftime("%Y-%m-%d") if r[0] else "",
+                "e1rm_kg": round(float(r[1]), 1),
+                "top_weight_kg": float(r[2]),
+            }
+            for r in reversed(rows)
+            if r[1] is not None
+        ]
+
+    def get_muscle_volume_totals(self, days: int = 30) -> list[dict[str, Any]]:
+        since = datetime.now(timezone.utc) - timedelta(days=days)
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT REPLACE(m.metric_key, 'muscle_volume_kg:', '') AS muscle,
+                       SUM(m.metric_value) AS total_vol
+                FROM metrics m
+                JOIN activities a ON a.strava_id = m.source_id
+                WHERE m.source_type = 'activity'
+                  AND m.metric_key LIKE 'muscle_volume_kg:%%'
+                  AND a.start_date >= %s
+                GROUP BY muscle
+                ORDER BY total_vol DESC
+                """,
+                (since,),
+            ).fetchall()
+        return [{"muscle": str(r[0]).title(), "volume_kg": round(float(r[1]), 1)} for r in rows]
+
+    def get_activity_calendar(self, weeks: int = 12) -> dict[str, int]:
+        since = datetime.now(timezone.utc) - timedelta(days=weeks * 7)
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT to_char(start_date AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                       COUNT(*)
+                FROM activities
+                WHERE start_date >= %s
+                GROUP BY day
+                ORDER BY day ASC
+                """,
+                (since,),
+            ).fetchall()
+        return {str(r[0]): int(r[1]) for r in rows}

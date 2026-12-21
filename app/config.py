@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     app_url: str = ""
     encryption_key: str
     internal_api_secret: str
+    dashboard_password: str | None = None
     session_ttl_seconds: int = 1800
     log_level: str = "INFO"
     strava_llm_analysis_enabled: bool = True
@@ -75,6 +76,7 @@ class Settings(BaseSettings):
         "strava_verify_token",
         "strava_subscription_id",
         "strava_athlete_id",
+        "dashboard_password",
         "max_hr",
         "resting_hr",
         "lthr",

@@ -1,0 +1,616 @@
+"""Responsive dark-mode HTML/JS UI for the built-in VayuFit web dashboard."""
+from __future__ import annotations
+
+DASHBOARD_HTML = """<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VayuFit — AI Fitness Coach Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            bg: '#0d1016',
+            panel: '#151922',
+            border: '#262c3a',
+            accent: '#4ff7a8',
+            brand: '#4f8ff7',
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body { background: #0d1016; color: #e8ecf4; }
+    .tab-active { background: #1e2533; color: #4ff7a8; border-color: #4ff7a8; }
+    .heat-0 { background: #1b212e; }
+    .heat-1 { background: #1e5f4a; }
+    .heat-2 { background: #2d9e73; }
+    .heat-3 { background: #4ff7a8; }
+    pre { white-space: pre-wrap; word-break: break-word; }
+  </style>
+</head>
+<body class="min-h-screen font-sans antialiased">
+  <!-- Auth Modal (only shown when DASHBOARD_PASSWORD is set and API returns 401) -->
+  <div id="authModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+    <div class="w-full max-w-sm rounded-xl border border-border bg-panel p-6 shadow-2xl">
+      <h2 class="text-lg font-bold text-white mb-1">VayuFit Access</h2>
+      <p class="text-sm text-slate-400 mb-4">Enter your dashboard password to unlock your training data.</p>
+      <input id="authInput" type="password" placeholder="Dashboard password"
+        class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-white focus:border-accent focus:outline-none mb-3" />
+      <button onclick="submitAuth()"
+        class="w-full rounded-lg bg-accent py-2 text-sm font-semibold text-black hover:opacity-90 transition">
+        Unlock Dashboard
+      </button>
+      <p id="authErr" class="hidden text-xs text-rose-400 mt-2">Invalid password.</p>
+    </div>
+  </div>
+
+  <!-- Detail Modal -->
+  <div id="detailModal" class="hidden fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4" onclick="if(event.target===this) closeDetail()">
+    <div class="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-xl border border-border bg-panel p-6 shadow-2xl">
+      <div class="flex items-start justify-between mb-4">
+        <div>
+          <h3 id="detailTitle" class="text-xl font-bold text-white"></h3>
+          <p id="detailMeta" class="text-xs text-slate-400 mt-0.5"></p>
+        </div>
+        <button onclick="closeDetail()" class="text-slate-400 hover:text-white text-lg px-2">&times;</button>
+      </div>
+      <div id="detailBody" class="space-y-4 text-sm"></div>
+    </div>
+  </div>
+
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+    <!-- Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-border">
+      <div class="flex items-center gap-3">
+        <div class="h-10 w-10 rounded-xl bg-gradient-to-br from-brand to-accent flex items-center justify-center text-black font-black text-lg">V</div>
+        <div>
+          <h1 class="text-xl font-bold tracking-tight text-white">VayuFit <span class="text-xs font-medium text-slate-400 ml-1">pacepilot-ai</span></h1>
+          <p id="goalBanner" class="text-xs text-slate-400">Loading athlete profile…</p>
+        </div>
+      </div>
+      <nav class="flex flex-wrap gap-2">
+        <button data-tab="overview" onclick="switchTab('overview')" class="tab-btn tab-active px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold transition">Overview</button>
+        <button data-tab="history" onclick="switchTab('history')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">Workouts</button>
+        <button data-tab="prs" onclick="switchTab('prs')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">PRs</button>
+        <button data-tab="log" onclick="switchTab('log')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">+ Log Workout</button>
+        <button data-tab="profile" onclick="switchTab('profile')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">Profile</button>
+      </nav>
+    </header>
+
+    <!-- Tab: Overview -->
+    <section id="tab-overview" class="tab-pane mt-6 space-y-6">
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="rounded-xl border border-border bg-panel p-4">
+          <div class="text-xs text-slate-400 uppercase tracking-wider">7d Lifting Volume</div>
+          <div id="kpiVolume" class="text-2xl font-bold text-accent mt-1">—</div>
+        </div>
+        <div class="rounded-xl border border-border bg-panel p-4">
+          <div class="text-xs text-slate-400 uppercase tracking-wider">7d Distance</div>
+          <div id="kpiDistance" class="text-2xl font-bold text-brand mt-1">—</div>
+        </div>
+        <div class="rounded-xl border border-border bg-panel p-4">
+          <div class="text-xs text-slate-400 uppercase tracking-wider">7d Sessions</div>
+          <div id="kpiSessions" class="text-2xl font-bold text-white mt-1">—</div>
+        </div>
+        <div class="rounded-xl border border-border bg-panel p-4">
+          <div class="text-xs text-slate-400 uppercase tracking-wider">All-Time PRs</div>
+          <div id="kpiPrs" class="text-2xl font-bold text-amber-300 mt-1">—</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <h2 class="text-sm font-semibold text-white mb-3">Session Volume Trend (kg)</h2>
+          <div class="h-64 relative"><canvas id="volumeChart"></canvas></div>
+          <p id="volumeEmpty" class="hidden text-xs text-slate-400 text-center py-8">No lifting sessions logged yet. Use "+ Log Workout" or message @vayufit_bot!</p>
+        </div>
+
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <h2 class="text-sm font-semibold text-white">Estimated 1RM Trend</h2>
+            <select id="exercisePicker" onchange="loadE1rmChart()"
+              class="rounded-lg border border-border bg-bg px-2.5 py-1 text-xs text-slate-200 focus:border-accent focus:outline-none">
+              <option value="">No exercises yet</option>
+            </select>
+          </div>
+          <div class="h-64 relative"><canvas id="e1rmChart"></canvas></div>
+          <p id="e1rmEmpty" class="hidden text-xs text-slate-400 text-center py-8">Log a strength workout to track e1RM progression.</p>
+        </div>
+
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <h2 class="text-sm font-semibold text-white mb-3">30-Day Muscle Group Volume (kg)</h2>
+          <div class="h-64 relative"><canvas id="muscleChart"></canvas></div>
+          <p id="muscleEmpty" class="hidden text-xs text-slate-400 text-center py-8">No muscle-group volume recorded in the last 30 days.</p>
+        </div>
+
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-sm font-semibold text-white">12-Week Consistency</h2>
+            <span class="text-xs text-slate-400">UTC days</span>
+          </div>
+          <div id="heatmap" class="grid grid-flow-col grid-rows-7 gap-1.5 overflow-x-auto pb-2"></div>
+          <div class="flex items-center gap-2 text-[11px] text-slate-400 mt-3">
+            <span>Less</span>
+            <span class="w-3 h-3 rounded-sm heat-0"></span>
+            <span class="w-3 h-3 rounded-sm heat-1"></span>
+            <span class="w-3 h-3 rounded-sm heat-2"></span>
+            <span class="w-3 h-3 rounded-sm heat-3"></span>
+            <span>More</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Workouts -->
+    <section id="tab-history" class="tab-pane hidden mt-6">
+      <div class="rounded-xl border border-border bg-panel overflow-hidden">
+        <div class="px-5 py-4 border-b border-border flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white">Recent Workouts</h2>
+          <span id="historyCount" class="text-xs text-slate-400"></span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead class="text-xs uppercase text-slate-400 bg-bg/60">
+              <tr>
+                <th class="text-left px-5 py-3">Date</th>
+                <th class="text-left px-5 py-3">Workout</th>
+                <th class="text-left px-5 py-3">Sport</th>
+                <th class="text-right px-5 py-3">Volume / Dist</th>
+                <th class="text-right px-5 py-3">Duration</th>
+                <th class="text-right px-5 py-3">PRs</th>
+              </tr>
+            </thead>
+            <tbody id="historyRows" class="divide-y divide-border"></tbody>
+          </table>
+        </div>
+        <p id="historyEmpty" class="hidden text-sm text-slate-400 text-center py-10">No workouts logged yet. Paste one in "+ Log Workout" or send it to @vayufit_bot on Telegram.</p>
+      </div>
+    </section>
+
+    <!-- Tab: PRs -->
+    <section id="tab-prs" class="tab-pane hidden mt-6">
+      <div class="rounded-xl border border-border bg-panel overflow-hidden">
+        <div class="px-5 py-4 border-b border-border">
+          <h2 class="text-sm font-semibold text-white">Personal Records</h2>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead class="text-xs uppercase text-slate-400 bg-bg/60">
+              <tr>
+                <th class="text-left px-5 py-3">Exercise</th>
+                <th class="text-left px-5 py-3">Record Type</th>
+                <th class="text-right px-5 py-3">Value</th>
+                <th class="text-right px-5 py-3">Achieved</th>
+              </tr>
+            </thead>
+            <tbody id="prRows" class="divide-y divide-border"></tbody>
+          </table>
+        </div>
+        <p id="prEmpty" class="hidden text-sm text-slate-400 text-center py-10">No personal records yet — log your first strength workout!</p>
+      </div>
+    </section>
+
+    <!-- Tab: Log Workout -->
+    <section id="tab-log" class="tab-pane hidden mt-6">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <h2 class="text-sm font-semibold text-white mb-1">Paste Lift or 1-Line Run</h2>
+          <p class="text-xs text-slate-400 mb-3">Paste a Hevy workout (e.g. <code>Bench Press / Set 1: 80 kg x 8</code>) or type a quick run (e.g. <code>Run 5.2 km in 29 min avg hr 152</code>).</p>
+          <textarea id="logText" rows="9" placeholder="Logged with hevyapp.com&#10;&#10;Bench Press (Barbell)&#10;Set 1: 60 kg x 10&#10;Set 2: 70 kg x 8"
+            class="w-full rounded-lg border border-border bg-bg p-3 text-xs font-mono text-white focus:border-accent focus:outline-none"></textarea>
+          <button onclick="submitTextWorkout()" id="logTextBtn"
+            class="mt-3 px-4 py-2 rounded-lg bg-accent text-black text-xs font-bold hover:opacity-90 transition">
+            Analyze & Save Workout
+          </button>
+        </div>
+
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <h2 class="text-sm font-semibold text-white mb-1">Upload GPX / TCX File</h2>
+          <p class="text-xs text-slate-400 mb-3">Upload a GPS workout export from OpenTracks, Garmin, Coros, or any phone tracker.</p>
+          <label class="flex flex-col items-center justify-center h-44 rounded-lg border-2 border-dashed border-border bg-bg/50 cursor-pointer hover:border-brand transition">
+            <span class="text-sm text-slate-300 font-medium">Click to choose .gpx or .tcx</span>
+            <span id="chosenFile" class="text-xs text-slate-500 mt-1">No file selected</span>
+            <input id="fileInput" type="file" accept=".gpx,.tcx" class="hidden" onchange="updateFileLabel()" />
+          </label>
+          <button onclick="submitFileWorkout()" id="logFileBtn"
+            class="mt-3 px-4 py-2 rounded-lg bg-brand text-white text-xs font-bold hover:opacity-90 transition">
+            Parse & Save GPS File
+          </button>
+        </div>
+      </div>
+      <div id="ingestStatus" class="hidden mt-4 rounded-xl border border-border bg-panel p-4 text-sm"></div>
+    </section>
+
+    <!-- Tab: Profile -->
+    <section id="tab-profile" class="tab-pane hidden mt-6">
+      <div class="max-w-xl rounded-xl border border-border bg-panel p-6 space-y-4">
+        <h2 class="text-sm font-semibold text-white">Athlete Profile & Heart Rate Zones</h2>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Training Goal</label>
+          <input id="profGoal" type="text" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-white focus:border-accent focus:outline-none" />
+        </div>
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Max HR (bpm)</label>
+            <input id="profMaxHr" type="number" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-white focus:border-accent focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Resting HR (bpm)</label>
+            <input id="profRestHr" type="number" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-white focus:border-accent focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">LTHR (bpm)</label>
+            <input id="profLthr" type="number" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-white focus:border-accent focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Bodyweight (kg)</label>
+            <input id="profBw" type="number" step="0.1" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-white focus:border-accent focus:outline-none" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Weight Unit</label>
+            <select id="profWeightUnit" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-white">
+              <option value="kg">kg</option><option value="lbs">lbs</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Distance Unit</label>
+            <select id="profDistUnit" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-white">
+              <option value="km">km</option><option value="mi">mi</option>
+            </select>
+          </div>
+        </div>
+        <button onclick="saveProfile()" class="px-5 py-2 rounded-lg bg-accent text-black text-xs font-bold hover:opacity-90 transition">Save Profile</button>
+        <p id="profStatus" class="hidden text-xs"></p>
+      </div>
+    </section>
+  </div>
+
+<script>
+let volumeChart = null, e1rmChart = null, muscleChart = null;
+let authToken = localStorage.getItem('vayufit_dash_key') || '';
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  if (authToken) headers['X-Dashboard-Key'] = authToken;
+  const res = await fetch(path, { ...opts, headers });
+  if (res.status === 401) {
+    document.getElementById('authModal').classList.remove('hidden');
+    throw new Error('unauthorized');
+  }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function submitAuth() {
+  authToken = document.getElementById('authInput').value.trim();
+  localStorage.setItem('vayufit_dash_key', authToken);
+  document.getElementById('authErr').classList.add('hidden');
+  try {
+    await refreshAll();
+    document.getElementById('authModal').classList.add('hidden');
+  } catch {
+    document.getElementById('authErr').classList.remove('hidden');
+  }
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab-pane').forEach(el => el.classList.add('hidden'));
+  document.getElementById(`tab-${name}`).classList.remove('hidden');
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    const active = btn.dataset.tab === name;
+    btn.classList.toggle('tab-active', active);
+    btn.classList.toggle('text-slate-300', !active);
+  });
+}
+
+function fmtDuration(s) {
+  const mins = Math.round((s || 0) / 60);
+  if (mins < 60) return `${mins}m`;
+  return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function loadOverview() {
+  const d = await api('/api/dashboard/overview');
+  document.getElementById('kpiVolume').textContent = `${Math.round(d.volume_7d_kg).toLocaleString()} kg`;
+  document.getElementById('kpiDistance').textContent = `${d.distance_7d_km.toFixed(1)} km`;
+  document.getElementById('kpiSessions').textContent = d.sessions_7d;
+  document.getElementById('kpiPrs').textContent = d.total_prs;
+  document.getElementById('goalBanner').textContent = `Goal: ${d.profile.training_goal}`;
+
+  document.getElementById('profGoal').value = d.profile.training_goal || '';
+  document.getElementById('profMaxHr').value = d.profile.max_hr ?? '';
+  document.getElementById('profRestHr').value = d.profile.resting_hr ?? '';
+  document.getElementById('profLthr').value = d.profile.lthr ?? '';
+  document.getElementById('profBw').value = d.profile.bodyweight_kg ?? '';
+  document.getElementById('profWeightUnit').value = d.profile.weight_unit || 'kg';
+  document.getElementById('profDistUnit').value = d.profile.distance_unit || 'km';
+}
+
+async function loadVolumeChart() {
+  const d = await api('/api/dashboard/charts/volume');
+  const empty = document.getElementById('volumeEmpty');
+  const canvas = document.getElementById('volumeChart');
+  if (!d.points.length) {
+    empty.classList.remove('hidden'); canvas.parentElement.classList.add('hidden'); return;
+  }
+  empty.classList.add('hidden'); canvas.parentElement.classList.remove('hidden');
+  if (volumeChart) volumeChart.destroy();
+  volumeChart = new Chart(canvas, {
+    type: 'line',
+    data: {
+      labels: d.points.map(p => p.date),
+      datasets: [{
+        label: 'Volume (kg)',
+        data: d.points.map(p => p.volume_kg),
+        borderColor: '#4f8ff7',
+        backgroundColor: 'rgba(79,143,247,0.18)',
+        fill: true, tension: 0.3, pointRadius: 4
+      }]
+    },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
+      scales: { x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e2533' } },
+                y: { ticks: { color: '#94a3b8' }, grid: { color: '#1e2533' } } } }
+  });
+}
+
+async function loadExercisesAndE1rm() {
+  const d = await api('/api/dashboard/exercises');
+  const picker = document.getElementById('exercisePicker');
+  if (!d.exercises.length) {
+    picker.innerHTML = '<option value="">No exercises yet</option>';
+    document.getElementById('e1rmEmpty').classList.remove('hidden');
+    document.getElementById('e1rmChart').parentElement.classList.add('hidden');
+    return;
+  }
+  const prev = picker.value;
+  picker.innerHTML = d.exercises.map(e => `<option value="${esc(e.key)}">${esc(e.name)}</option>`).join('');
+  if (prev && d.exercises.some(e => e.key === prev)) picker.value = prev;
+  await loadE1rmChart();
+}
+
+async function loadE1rmChart() {
+  const key = document.getElementById('exercisePicker').value;
+  const empty = document.getElementById('e1rmEmpty');
+  const canvas = document.getElementById('e1rmChart');
+  if (!key) return;
+  const d = await api(`/api/dashboard/charts/e1rm?exercise=${encodeURIComponent(key)}`);
+  if (!d.points.length) {
+    empty.classList.remove('hidden'); canvas.parentElement.classList.add('hidden'); return;
+  }
+  empty.classList.add('hidden'); canvas.parentElement.classList.remove('hidden');
+  if (e1rmChart) e1rmChart.destroy();
+  e1rmChart = new Chart(canvas, {
+    type: 'line',
+    data: {
+      labels: d.points.map(p => p.date),
+      datasets: [{
+        label: 'Best e1RM (kg)',
+        data: d.points.map(p => p.e1rm_kg),
+        borderColor: '#4ff7a8',
+        backgroundColor: 'rgba(79,247,168,0.14)',
+        fill: true, tension: 0.3, pointRadius: 4
+      }]
+    },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
+      scales: { x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e2533' } },
+                y: { ticks: { color: '#94a3b8' }, grid: { color: '#1e2533' } } } }
+  });
+}
+
+async function loadMuscleChart() {
+  const d = await api('/api/dashboard/charts/muscles?days=30');
+  const empty = document.getElementById('muscleEmpty');
+  const canvas = document.getElementById('muscleChart');
+  if (!d.muscles.length) {
+    empty.classList.remove('hidden'); canvas.parentElement.classList.add('hidden'); return;
+  }
+  empty.classList.add('hidden'); canvas.parentElement.classList.remove('hidden');
+  if (muscleChart) muscleChart.destroy();
+  muscleChart = new Chart(canvas, {
+    type: 'bar',
+    data: {
+      labels: d.muscles.map(m => m.muscle),
+      datasets: [{
+        label: 'Volume (kg)',
+        data: d.muscles.map(m => m.volume_kg),
+        backgroundColor: '#4f8ff7', borderRadius: 6
+      }]
+    },
+    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
+      scales: { x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e2533' } },
+                y: { ticks: { color: '#cbd5e1' }, grid: { display: false } } } }
+  });
+}
+
+async function loadHeatmap() {
+  const d = await api('/api/dashboard/charts/calendar');
+  const el = document.getElementById('heatmap');
+  el.innerHTML = '';
+  const today = new Date();
+  for (let i = 83; i >= 0; i--) {
+    const dt = new Date(today);
+    dt.setUTCDate(today.getUTCDate() - i);
+    const key = dt.toISOString().slice(0, 10);
+    const count = d.days[key] || 0;
+    const lvl = count === 0 ? 0 : count === 1 ? 1 : count === 2 ? 2 : 3;
+    const cell = document.createElement('div');
+    cell.className = `w-4 h-4 rounded-sm heat-${lvl}`;
+    cell.title = `${key}: ${count} session(s)`;
+    el.appendChild(cell);
+  }
+}
+
+async function loadHistory() {
+  const d = await api('/api/dashboard/activities');
+  const rows = document.getElementById('historyRows');
+  document.getElementById('historyCount').textContent = `${d.activities.length} shown`;
+  if (!d.activities.length) {
+    rows.innerHTML = ''; document.getElementById('historyEmpty').classList.remove('hidden'); return;
+  }
+  document.getElementById('historyEmpty').classList.add('hidden');
+  rows.innerHTML = d.activities.map(a => {
+    const metric = a.sport_type === 'WeightTraining'
+      ? `${Math.round(a.total_volume_kg || 0).toLocaleString()} kg`
+      : `${(a.distance_km || 0).toFixed(2)} km`;
+    const badge = a.sport_type === 'WeightTraining'
+      ? 'bg-emerald-500/15 text-emerald-300'
+      : 'bg-blue-500/15 text-blue-300';
+    return `<tr class="hover:bg-bg/50 cursor-pointer transition" onclick="openDetail(${a.id})">
+      <td class="px-5 py-3 text-xs text-slate-400">${esc(a.start_date.slice(0,10))}</td>
+      <td class="px-5 py-3 font-medium text-white">${esc(a.title)}</td>
+      <td class="px-5 py-3"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${badge}">${esc(a.sport_type)}</span></td>
+      <td class="px-5 py-3 text-right font-mono text-slate-200">${metric}</td>
+      <td class="px-5 py-3 text-right text-slate-400">${fmtDuration(a.duration_s)}</td>
+      <td class="px-5 py-3 text-right text-amber-300 font-semibold">${a.pr_count || '—'}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function openDetail(id) {
+  const a = await api(`/api/dashboard/activity?id=${id}`);
+  document.getElementById('detailTitle').textContent = a.title;
+  document.getElementById('detailMeta').textContent = `${a.sport_type} • ${a.start_date.slice(0,16).replace('T',' ')} UTC • ${fmtDuration(a.duration_s)}`;
+  let html = '';
+  if (a.sets.length) {
+    html += `<div><h4 class="font-semibold text-white mb-2">Sets</h4><div class="overflow-x-auto"><table class="w-full text-xs">
+      <thead class="text-slate-400"><tr><th class="text-left py-1">Exercise</th><th class="text-left py-1">Type</th><th class="text-right py-1">Weight</th><th class="text-right py-1">Reps</th></tr></thead>
+      <tbody class="divide-y divide-border">${a.sets.map(s => `<tr><td class="py-1.5 text-slate-200">${esc(s.exercise_name)}</td><td class="py-1.5 text-slate-400">${esc(s.set_type)}</td><td class="py-1.5 text-right font-mono">${s.weight_kg} kg</td><td class="py-1.5 text-right font-mono">${s.reps}</td></tr>`).join('')}</tbody>
+    </table></div></div>`;
+  }
+  const mkeys = Object.keys(a.metrics || {});
+  if (mkeys.length) {
+    html += `<div><h4 class="font-semibold text-white mb-2">Computed Metrics</h4><div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${mkeys.map(k => `<div class="rounded-lg border border-border bg-bg px-3 py-2"><div class="text-[10px] text-slate-400">${esc(k)}</div><div class="text-sm font-mono text-accent">${Number(a.metrics[k]).toFixed(1)}</div></div>`).join('')}</div></div>`;
+  }
+  if (a.analysis_text) {
+    html += `<div><h4 class="font-semibold text-white mb-2">Coaching Analysis</h4><pre class="rounded-lg border border-border bg-bg p-3 text-xs text-slate-300 font-sans">${esc(a.analysis_text)}</pre></div>`;
+  }
+  document.getElementById('detailBody').innerHTML = html || '<p class="text-slate-400">No extra details stored.</p>';
+  document.getElementById('detailModal').classList.remove('hidden');
+}
+
+function closeDetail() { document.getElementById('detailModal').classList.add('hidden'); }
+
+async function loadPrs() {
+  const d = await api('/api/dashboard/prs');
+  const rows = document.getElementById('prRows');
+  if (!d.prs.length) {
+    rows.innerHTML = ''; document.getElementById('prEmpty').classList.remove('hidden'); return;
+  }
+  document.getElementById('prEmpty').classList.add('hidden');
+  rows.innerHTML = d.prs.map(p => `<tr class="hover:bg-bg/50">
+    <td class="px-5 py-3 font-medium text-white">${esc(p.exercise_label)}</td>
+    <td class="px-5 py-3 text-xs text-slate-400 font-mono">${esc(p.record_type)}</td>
+    <td class="px-5 py-3 text-right font-mono text-amber-300 font-semibold">${p.value.toFixed(1)}</td>
+    <td class="px-5 py-3 text-right text-xs text-slate-400">${esc(p.achieved_at.slice(0,10))}</td>
+  </tr>`).join('');
+}
+
+function showIngestStatus(msg, ok = true) {
+  const el = document.getElementById('ingestStatus');
+  el.classList.remove('hidden', 'border-emerald-500/40', 'text-emerald-300', 'border-rose-500/40', 'text-rose-300');
+  el.classList.add(ok ? 'border-emerald-500/40' : 'border-rose-500/40', ok ? 'text-emerald-300' : 'text-rose-300');
+  el.textContent = msg;
+}
+
+async function submitTextWorkout() {
+  const text = document.getElementById('logText').value.trim();
+  if (!text) return showIngestStatus('Paste a lifting workout or 1-line run first.', false);
+  const btn = document.getElementById('logTextBtn');
+  btn.disabled = true; btn.textContent = 'Analyzing…';
+  try {
+    const res = await api('/api/dashboard/ingest', { method: 'POST', body: JSON.stringify({ text }) });
+    showIngestStatus(`Saved ${res.sport_type}: "${res.title}" — ${res.summary}`);
+    document.getElementById('logText').value = '';
+    await refreshAll();
+  } catch (e) {
+    showIngestStatus(`Error: ${e.message}`, false);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Analyze & Save Workout';
+  }
+}
+
+function updateFileLabel() {
+  const f = document.getElementById('fileInput').files[0];
+  document.getElementById('chosenFile').textContent = f ? `${f.name} (${Math.round(f.size/1024)} KB)` : 'No file selected';
+}
+
+async function submitFileWorkout() {
+  const f = document.getElementById('fileInput').files[0];
+  if (!f) return showIngestStatus('Choose a .gpx or .tcx file first.', false);
+  const btn = document.getElementById('logFileBtn');
+  btn.disabled = true; btn.textContent = 'Uploading…';
+  try {
+    const buf = await f.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const res = await api('/api/dashboard/ingest', {
+      method: 'POST',
+      body: JSON.stringify({ filename: f.name, content_base64: btoa(bin) })
+    });
+    showIngestStatus(`Saved ${res.sport_type}: "${res.title}" — ${res.summary}`);
+    await refreshAll();
+  } catch (e) {
+    showIngestStatus(`Error: ${e.message}`, false);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Parse & Save GPS File';
+  }
+}
+
+async function saveProfile() {
+  const status = document.getElementById('profStatus');
+  const numOrNull = id => { const v = document.getElementById(id).value; return v === '' ? null : Number(v); };
+  try {
+    await api('/api/dashboard/profile', {
+      method: 'POST',
+      body: JSON.stringify({
+        training_goal: document.getElementById('profGoal').value.trim(),
+        max_hr: numOrNull('profMaxHr'),
+        resting_hr: numOrNull('profRestHr'),
+        lthr: numOrNull('profLthr'),
+        bodyweight_kg: numOrNull('profBw'),
+        weight_unit: document.getElementById('profWeightUnit').value,
+        distance_unit: document.getElementById('profDistUnit').value,
+      })
+    });
+    status.className = 'text-xs text-emerald-300';
+    status.textContent = 'Profile saved to PostgreSQL.';
+    await loadOverview();
+  } catch (e) {
+    status.className = 'text-xs text-rose-400';
+    status.textContent = `Error: ${e.message}`;
+  }
+  status.classList.remove('hidden');
+}
+
+async function refreshAll() {
+  await Promise.all([
+    loadOverview(),
+    loadVolumeChart(),
+    loadExercisesAndE1rm(),
+    loadMuscleChart(),
+    loadHeatmap(),
+    loadHistory(),
+    loadPrs(),
+  ]);
+}
+
+refreshAll().catch(() => {});
+</script>
+</body>
+</html>
+"""

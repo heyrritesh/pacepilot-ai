@@ -11,13 +11,16 @@ from app.platform.http_adapter import read_body, read_headers, read_query, wsgi_
 from app.security.auth import constant_time_eq
 from app.security.crypto import TokenCipher
 from app.security.redact import configure_logging
+from app.storage.dashboard import DashboardRepo
 from app.storage.db import Database
 from app.storage.event_log import EventLog
+from app.storage.exercise_history import ExerciseHistoryRepo
 from app.storage.oauth_state import consume_oauth_state
 from app.storage.oauth_tokens import PostgresTokenStore
+from app.storage.profile import ProfileRepo
 from app.storage.queue import QStashQueue
 from app.storage.redis import UpstashRedis
-from app.web import cron, oauth_callback, strava_webhook, telegram_webhook
+from app.web import cron, dashboard, oauth_callback, strava_webhook, telegram_webhook
 from app.web import worker as worker_module
 from app.web.types import WebResponse
 
@@ -32,6 +35,7 @@ def create_app(
     token_store: Any | None = None,
     telegram: Any | None = None,
     worker_deps: Any | None = None,
+    dashboard_repo: Any | None = None,
 ) -> Callable[[dict[str, Any], Callable[..., Any]], list[bytes]]:
     """App factory enabling full WSGI integration tests without live credentials."""
     cfg = settings or get_settings()
@@ -45,11 +49,30 @@ def create_app(
     _token_store = token_store or PostgresTokenStore(_db, TokenCipher(cfg.encryption_key))
     _telegram = telegram or TelegramClient(cfg.telegram_bot_token)
     _worker_deps = worker_deps or build_worker_deps(cfg)
+    _dashboard_repo = dashboard_repo or DashboardRepo(_db)
+    _profile_repo = getattr(_worker_deps, "profile_repo", None) or ProfileRepo(_db)
+    _exercise_history = getattr(_worker_deps, "exercise_history", None) or ExerciseHistoryRepo(
+        _db, cache_ttl_days=cfg.strava_cache_ttl_days
+    )
+    _muscle_resolver = getattr(_worker_deps, "muscle_resolver", None)
+    _dashboard_password = getattr(cfg, "dashboard_password", None)
 
     def _check_cron_auth(headers: dict[str, str]) -> bool:
         return constant_time_eq(headers.get("Authorization", ""), f"Bearer {cfg.internal_api_secret}")
 
     def _route_get(path: str, environ: dict[str, Any]) -> WebResponse:
+        if path in {"/", "/dashboard"}:
+            return dashboard.handle_ui_get()
+
+        if path.startswith("/api/dashboard/"):
+            return dashboard.handle_api_get(
+                path,
+                read_query(environ),
+                read_headers(environ),
+                dashboard_repo=_dashboard_repo,
+                dashboard_password=_dashboard_password,
+            )
+
         if path == "/api/health":
             return WebResponse.json(
                 200,
@@ -92,6 +115,17 @@ def create_app(
         return WebResponse.json(404, {"error": "not found"})
 
     def _route_post(path: str, environ: dict[str, Any]) -> WebResponse:
+        if path.startswith("/api/dashboard/"):
+            return dashboard.handle_api_post(
+                path,
+                read_headers(environ),
+                read_body(environ),
+                profile_repo=_profile_repo,
+                exercise_history=_exercise_history,
+                muscle_resolver=_muscle_resolver,
+                dashboard_password=_dashboard_password,
+            )
+
         if path == "/api/webhook/strava":
             if not getattr(cfg, "strava_enabled", True):
                 return WebResponse.json(200, {"status": "strava_disabled"})
