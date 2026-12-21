@@ -142,7 +142,7 @@ def test_dashboard_ui_and_api_endpoints():
     )
 
     st, html = _wsgi_call(app, "GET", "/")
-    assert st == 200 and b"VayuFit" in html and b"volumeChart" in html
+    assert st == 200 and b"VayuFit" in html and b"chartVolume" in html
 
     for ep in (
         "/api/dashboard/overview",
