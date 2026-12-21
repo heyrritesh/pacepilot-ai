@@ -2,19 +2,26 @@
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import json
 import logging
 from datetime import datetime, timezone
 from typing import Any
 
 from app.agents.data_agent import build_endurance_context, build_strength_context
+from app.agents.endurance_analyst import deterministic_endurance_analysis
+from app.agents.strength_analyst import deterministic_strength_analysis
 from app.metrics.muscle_mapping import normalize_exercise_name
+from app.models.enums import FocusType
+from app.models.session import EntityRef, FocusRef, Turn
 from app.parsers.gpx_tcx import parse_activity_file
 from app.parsers.hevy_strava_description import parse_hevy_strava_description
 from app.parsers.quick_run import looks_like_strength_workout, parse_quick_run
 from app.security.auth import constant_time_eq
 from app.web.dashboard_ui import DASHBOARD_HTML
 from app.web.types import WebResponse
+from app.web.worker import _fetch_data_for_turn, _format_analysis_sections
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +54,7 @@ def handle_api_get(
     headers: dict[str, str],
     *,
     dashboard_repo: Any,
+    worker_deps: Any | None = None,
     dashboard_password: str | None = None,
 ) -> WebResponse:
     if not is_authorized(headers, dashboard_password):
@@ -96,11 +104,45 @@ def handle_api_get(
             weeks = min(max(int(query.get("weeks", "12")), 1), 52)
             return WebResponse.json(200, {"days": dashboard_repo.get_activity_calendar(weeks=weeks)})
 
+        if path == "/api/dashboard/export":
+            return _handle_export(dashboard_repo, query.get("format", "json").lower())
+
+        if path == "/api/dashboard/chat/history":
+            return _handle_chat_history(worker_deps)
+
         return WebResponse.json(404, {"error": "not found"})
     except ValueError as exc:
         return WebResponse.json(400, {"error": str(exc)})
     except Exception:
         logger.exception("Dashboard GET %s failed.", path)
+        return WebResponse.json(500, {"error": "internal error"})
+
+
+def handle_api_delete(
+    path: str,
+    query: dict[str, str],
+    headers: dict[str, str],
+    *,
+    exercise_history: Any,
+    dashboard_password: str | None = None,
+) -> WebResponse:
+    if not is_authorized(headers, dashboard_password):
+        return WebResponse.json(401, {"error": "unauthorized"})
+
+    try:
+        if path == "/api/dashboard/activity":
+            raw_id = query.get("id")
+            if not raw_id:
+                return WebResponse.json(400, {"error": "missing id"})
+            deleted = exercise_history.delete_activity(int(raw_id))
+            if not deleted:
+                return WebResponse.json(404, {"error": "activity not found"})
+            return WebResponse.json(200, {"deleted": True, "id": int(raw_id)})
+        return WebResponse.json(404, {"error": "not found"})
+    except ValueError as exc:
+        return WebResponse.json(400, {"error": str(exc)})
+    except Exception:
+        logger.exception("Dashboard DELETE %s failed.", path)
         return WebResponse.json(500, {"error": "internal error"})
 
 
@@ -112,6 +154,7 @@ def handle_api_post(
     profile_repo: Any,
     exercise_history: Any,
     muscle_resolver: Any | None = None,
+    worker_deps: Any | None = None,
     dashboard_password: str | None = None,
 ) -> WebResponse:
     if not is_authorized(headers, dashboard_password):
@@ -134,7 +177,28 @@ def handle_api_post(
             return WebResponse.json(200, {"profile": profile.model_dump()})
 
         if path == "/api/dashboard/ingest":
-            return _handle_ingest(payload, profile_repo=profile_repo, exercise_history=exercise_history, muscle_resolver=muscle_resolver)
+            return _handle_ingest(
+                payload,
+                profile_repo=profile_repo,
+                exercise_history=exercise_history,
+                muscle_resolver=muscle_resolver,
+                worker_deps=worker_deps,
+            )
+
+        if path == "/api/dashboard/activity/delete":
+            raw_id = payload.get("id")
+            if raw_id is None:
+                return WebResponse.json(400, {"error": "missing id"})
+            deleted = exercise_history.delete_activity(int(raw_id))
+            if not deleted:
+                return WebResponse.json(404, {"error": "activity not found"})
+            return WebResponse.json(200, {"deleted": True, "id": int(raw_id)})
+
+        if path == "/api/dashboard/chat":
+            return _handle_chat_message(payload, worker_deps)
+
+        if path == "/api/dashboard/chat/forget":
+            return _handle_chat_forget(worker_deps)
 
         return WebResponse.json(404, {"error": "not found"})
     except ValueError as exc:
@@ -144,27 +208,166 @@ def handle_api_post(
         return WebResponse.json(500, {"error": "internal error"})
 
 
+def _handle_export(dashboard_repo: Any, fmt: str) -> WebResponse:
+    data = dashboard_repo.export_all_data()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["record_kind", "activity_id", "date", "title_or_exercise", "set_type_or_metric", "weight_or_value", "reps"])
+        for a in data["activities"]:
+            writer.writerow(["activity", a["id"], a["start_date"], a["title"], a["sport_type"], a["duration_s"], ""])
+        for s in data["sets"]:
+            writer.writerow(["set", s["activity_id"], s["start_date"], s["exercise_name"], s["set_type"], s["weight_kg"], s["reps"]])
+        for p in data["personal_records"]:
+            writer.writerow(["pr", p["activity_id"], p["achieved_at"], p["exercise_key"], p["record_type"], p["value"], ""])
+        return WebResponse(
+            status=200,
+            body=buf.getvalue().encode("utf-8"),
+            content_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="vayufit-export-{stamp}.csv"'},
+        )
+    if fmt == "json":
+        return WebResponse(
+            status=200,
+            body=json.dumps(data, indent=2).encode("utf-8"),
+            content_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="vayufit-export-{stamp}.json"'},
+        )
+    return WebResponse.json(400, {"error": "format must be 'json' or 'csv'"})
+
+
+def _handle_chat_history(worker_deps: Any | None) -> WebResponse:
+    session_mgr = getattr(worker_deps, "session_manager", None)
+    owner_chat_id = getattr(worker_deps, "owner_chat_id", None)
+    if session_mgr is None or owner_chat_id is None:
+        return WebResponse.json(200, {"focus": None, "turns": []})
+    state = session_mgr.load(owner_chat_id)
+    if state is None:
+        return WebResponse.json(200, {"focus": None, "turns": []})
+    return WebResponse.json(
+        200,
+        {
+            "focus": state.focus.label if state.focus else None,
+            "turns": [{"role": t.role, "text": t.text, "ts": t.ts} for t in state.turns],
+        },
+    )
+
+
+def _handle_chat_forget(worker_deps: Any | None) -> WebResponse:
+    session_mgr = getattr(worker_deps, "session_manager", None)
+    owner_chat_id = getattr(worker_deps, "owner_chat_id", None)
+    if session_mgr is not None and owner_chat_id is not None:
+        session_mgr.forget(owner_chat_id)
+    return WebResponse.json(200, {"cleared": True})
+
+
+def _handle_chat_message(payload: dict[str, Any], worker_deps: Any | None) -> WebResponse:
+    text = str(payload.get("message") or "").strip()
+    if not text:
+        return WebResponse.json(400, {"error": "message is required"})
+
+    session_mgr = getattr(worker_deps, "session_manager", None)
+    orchestrator = getattr(worker_deps, "orchestrator", None)
+    conversation = getattr(worker_deps, "conversation", None)
+    profile_repo = getattr(worker_deps, "profile_repo", None)
+    owner_chat_id = getattr(worker_deps, "owner_chat_id", None)
+    if any(x is None for x in (session_mgr, orchestrator, conversation, profile_repo, owner_chat_id)):
+        return WebResponse.json(503, {"error": "AI coaching chat is not wired in this environment."})
+
+    profile = profile_repo.get()
+    state, _ = session_mgr.get_or_create(owner_chat_id)
+    session_context = state.prompt_context_block()
+    route = orchestrator.route(session_context=session_context, user_message=text)
+
+    now_ts = datetime.now(timezone.utc).timestamp()
+    for resolved in route.resolved_pronouns:
+        state.push_entity(EntityRef(type="resolved", ref=resolved.resolved_to, label=resolved.resolved_to, ts=now_ts))
+
+    fetched_data = _fetch_data_for_turn(route, worker_deps)
+    reply = conversation.reply(
+        training_goal=profile.training_goal,
+        session_context=session_context,
+        recent_turns="\n".join(f"{t.role}: {t.text}" for t in state.turns[-6:]),
+        fetched_data_json=json.dumps(fetched_data),
+        raw_activity_text="",
+        user_message=text,
+    )
+
+    state.push_turn(Turn(role="user", text=text, ts=now_ts, intent=route.intent))
+    state.push_turn(Turn(role="assistant", text=reply.reply_markdown, ts=now_ts))
+    if reply.updated_focus and reply.updated_focus.type in {t.value for t in FocusType}:
+        state.set_focus(
+            FocusRef(
+                type=FocusType(reply.updated_focus.type),
+                ref=reply.updated_focus.ref,
+                label=reply.updated_focus.ref,
+                set_at=now_ts,
+                set_by="user_mention",
+            )
+        )
+    session_mgr.save(state)
+    return WebResponse.json(
+        200,
+        {
+            "reply": reply.reply_markdown,
+            "intent": route.intent.value,
+            "focus": state.focus.label if state.focus else None,
+            "turns": [{"role": t.role, "text": t.text, "ts": t.ts} for t in state.turns],
+        },
+    )
+
+
+def _set_focus_after_ingest(worker_deps: Any | None, focus: FocusRef) -> None:
+    session_mgr = getattr(worker_deps, "session_manager", None)
+    owner_chat_id = getattr(worker_deps, "owner_chat_id", None)
+    if session_mgr is None or owner_chat_id is None:
+        return
+    try:
+        state, _ = session_mgr.get_or_create(owner_chat_id, fallback_focus=focus)
+        state.set_focus(focus)
+        state.mode = "conversation"
+        session_mgr.save(state)
+    except Exception:
+        logger.exception("Failed updating Redis session focus after web ingest.")
+
+
+def _persist_briefing_safe(exercise_history: Any, source_id: int, analysis_text: str) -> None:
+    recorder = getattr(exercise_history, "record_briefing", None)
+    if callable(recorder):
+        try:
+            recorder(source_id=source_id, message_ids=[], analysis_text=analysis_text)
+        except Exception:
+            logger.exception("Failed persisting web briefing for activity %s.", source_id)
+
+
 def _handle_ingest(
     payload: dict[str, Any],
     *,
     profile_repo: Any,
     exercise_history: Any,
     muscle_resolver: Any | None,
+    worker_deps: Any | None,
 ) -> WebResponse:
     now = datetime.now(timezone.utc)
     activity_id = int(now.timestamp() * 1000)
 
-    # Branch 1: GPX/TCX file upload
     if payload.get("filename") and payload.get("content_base64"):
         raw_bytes = base64.b64decode(payload["content_base64"])
         activity, streams, laps = parse_activity_file(raw_bytes, str(payload["filename"]), activity_id=activity_id)
-        return _save_endurance(activity, streams, laps, profile_repo=profile_repo, exercise_history=exercise_history)
+        return _save_endurance(
+            activity,
+            streams,
+            laps,
+            profile_repo=profile_repo,
+            exercise_history=exercise_history,
+            worker_deps=worker_deps,
+        )
 
     text = str(payload.get("text") or "").strip()
     if not text:
         return WebResponse.json(400, {"error": "Provide either `text` or `filename` + `content_base64`."})
 
-    # Branch 2: Strength workout paste
     if looks_like_strength_workout(text):
         first = next((ln.strip() for ln in text.splitlines() if ln.strip() and "hevy" not in ln.lower()), "Strength Session")
         title = first[:60] if not looks_like_strength_workout(first) else "Strength Session"
@@ -197,6 +400,37 @@ def _handle_ingest(
             resolver=muscle_resolver,
         )
         exercise_history.record_strength_session(activity_raw_json=activity, context=ctx)
+
+        profile = profile_repo.get()
+        analyst = getattr(worker_deps, "strength_analyst", None)
+        llm_enabled = bool(getattr(worker_deps, "llm_analysis_enabled", False))
+        if llm_enabled and analyst is not None:
+            analysis = analyst.analyze(
+                context=ctx,
+                recent_history_json="[]",
+                raw_activity_text=text,
+                training_goal=profile.training_goal,
+            )
+        else:
+            analysis = deterministic_strength_analysis(ctx)
+
+        analysis_text = f"{analysis.headline}\n\n" + _format_analysis_sections(
+            analysis.what_went_well,
+            analysis.what_to_improve,
+            analysis.next_session,
+            analysis.watch_out,
+        )
+        _persist_briefing_safe(exercise_history, ctx.strava_activity_id, analysis_text)
+        _set_focus_after_ingest(
+            worker_deps,
+            FocusRef(
+                type=FocusType.WORKOUT,
+                ref=str(ctx.strava_activity_id),
+                label=ctx.title,
+                set_at=now.timestamp(),
+                set_by="briefing",
+            ),
+        )
         return WebResponse.json(
             200,
             {
@@ -204,15 +438,23 @@ def _handle_ingest(
                 "sport_type": "WeightTraining",
                 "title": ctx.title,
                 "summary": f"{ctx.total_volume_kg:.0f} kg across {ctx.working_set_count} working sets ({len(ctx.personal_records)} PRs)",
+                "headline": analysis.headline,
+                "analysis_text": analysis_text,
             },
         )
 
-    # Branch 3: 1-line run/walk/ride log
     quick = parse_quick_run(text, activity_id=activity_id, now=now)
     if quick is not None:
         activity, streams, laps = quick
         activity["source"] = "web_dashboard"
-        return _save_endurance(activity, streams, laps, profile_repo=profile_repo, exercise_history=exercise_history)
+        return _save_endurance(
+            activity,
+            streams,
+            laps,
+            profile_repo=profile_repo,
+            exercise_history=exercise_history,
+            worker_deps=worker_deps,
+        )
 
     return WebResponse.json(
         400,
@@ -227,6 +469,7 @@ def _save_endurance(
     *,
     profile_repo: Any,
     exercise_history: Any,
+    worker_deps: Any | None,
 ) -> WebResponse:
     profile = profile_repo.get()
     start_time = datetime.fromisoformat(activity["start_date"].replace("Z", "+00:00"))
@@ -241,6 +484,35 @@ def _save_endurance(
         chronic_28d_load=float(window["chronic_28d_load"] or 0.0),
     )
     exercise_history.record_endurance_session(activity_raw_json=activity, context=ctx)
+
+    analyst = getattr(worker_deps, "endurance_analyst", None)
+    llm_enabled = bool(getattr(worker_deps, "llm_analysis_enabled", False))
+    if llm_enabled and analyst is not None:
+        analysis = analyst.analyze(
+            context=ctx,
+            recent_history_json=json.dumps(window),
+            raw_activity_text=activity.get("description") or "",
+            training_goal=profile.training_goal,
+        )
+    else:
+        analysis = deterministic_endurance_analysis(ctx)
+
+    analysis_text = (
+        f"{analysis.headline}\n\n"
+        + _format_analysis_sections(analysis.what_went_well, analysis.what_to_improve, analysis.next_session, None)
+        + f"\n\n{analysis.load_context}"
+    )
+    _persist_briefing_safe(exercise_history, ctx.strava_activity_id, analysis_text)
+    _set_focus_after_ingest(
+        worker_deps,
+        FocusRef(
+            type=FocusType.ACTIVITY,
+            ref=str(ctx.strava_activity_id),
+            label=activity.get("name") or ctx.sport_type,
+            set_at=start_time.timestamp(),
+            set_by="briefing",
+        ),
+    )
     return WebResponse.json(
         200,
         {
@@ -248,5 +520,7 @@ def _save_endurance(
             "sport_type": ctx.sport_type,
             "title": activity.get("name") or ctx.sport_type,
             "summary": f"{ctx.distance_m / 1000:.2f} km in {ctx.moving_time_s / 60:.0f} min ({ctx.classification.value})",
+            "headline": analysis.headline,
+            "analysis_text": analysis_text,
         },
     )

@@ -408,3 +408,16 @@ class ExerciseHistoryRepo:
                 """,
                 (source_id, json.dumps(message_ids), analysis_text),
             )
+
+    def delete_activity(self, activity_id: int) -> bool:
+        """Delete an activity and all linked child rows (`sets`, `PRs`, `briefings`, `metrics`)."""
+        with self._db.connection() as conn:
+            conn.execute(
+                "DELETE FROM metrics WHERE source_type = 'activity' AND source_id = %s",
+                (activity_id,),
+            )
+            cursor = conn.execute(
+                "DELETE FROM activities WHERE strava_id = %s",
+                (activity_id,),
+            )
+            return cursor.rowcount > 0

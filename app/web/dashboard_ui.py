@@ -80,6 +80,7 @@ DASHBOARD_HTML = """<!doctype html>
         <button data-tab="history" onclick="switchTab('history')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">Workouts</button>
         <button data-tab="prs" onclick="switchTab('prs')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">PRs</button>
         <button data-tab="log" onclick="switchTab('log')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">+ Log Workout</button>
+        <button data-tab="chat" onclick="switchTab('chat'); loadChatHistory()" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">AI Coach Chat</button>
         <button data-tab="profile" onclick="switchTab('profile')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">Profile</button>
       </nav>
     </header>
@@ -151,9 +152,15 @@ DASHBOARD_HTML = """<!doctype html>
     <!-- Tab: Workouts -->
     <section id="tab-history" class="tab-pane hidden mt-6">
       <div class="rounded-xl border border-border bg-panel overflow-hidden">
-        <div class="px-5 py-4 border-b border-border flex items-center justify-between">
-          <h2 class="text-sm font-semibold text-white">Recent Workouts</h2>
-          <span id="historyCount" class="text-xs text-slate-400"></span>
+        <div class="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-3">
+            <h2 class="text-sm font-semibold text-white">Recent Workouts</h2>
+            <span id="historyCount" class="text-xs text-slate-400"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="downloadExport('csv')" class="px-3 py-1.5 rounded-lg border border-border bg-bg text-xs text-slate-200 hover:border-accent transition">Export CSV</button>
+            <button onclick="downloadExport('json')" class="px-3 py-1.5 rounded-lg border border-border bg-bg text-xs text-slate-200 hover:border-brand transition">Export JSON</button>
+          </div>
         </div>
         <div class="overflow-x-auto">
           <table class="w-full text-sm">
@@ -226,6 +233,32 @@ DASHBOARD_HTML = """<!doctype html>
         </div>
       </div>
       <div id="ingestStatus" class="hidden mt-4 rounded-xl border border-border bg-panel p-4 text-sm"></div>
+      <div id="ingestReport" class="hidden mt-4 rounded-xl border border-border bg-panel p-5">
+        <h3 class="text-sm font-semibold text-accent mb-2">AI Coaching Report</h3>
+        <pre id="ingestReportBody" class="text-xs text-slate-200 font-sans leading-relaxed"></pre>
+      </div>
+    </section>
+
+    <!-- Tab: AI Coach Chat -->
+    <section id="tab-chat" class="tab-pane hidden mt-6">
+      <div class="rounded-xl border border-border bg-panel flex flex-col h-[540px]">
+        <div class="px-5 py-3 border-b border-border flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-white">VayuFit AI Coach <span class="text-[11px] font-normal text-slate-400">(30-min shared memory with @vayufit_bot)</span></h2>
+            <p id="chatFocus" class="text-[11px] text-accent mt-0.5">Focus: none yet</p>
+          </div>
+          <button onclick="clearChat()" class="px-3 py-1 rounded-lg border border-border bg-bg text-xs text-slate-300 hover:text-rose-300 hover:border-rose-400/50 transition">Clear Chat</button>
+        </div>
+        <div id="chatMessages" class="flex-1 overflow-y-auto p-5 space-y-3 text-sm">
+          <p class="text-xs text-slate-400 text-center py-8">Ask about your latest workout, PRs (e.g. "what's my bench PR?"), or weekly stats ("how's this week?").</p>
+        </div>
+        <form onsubmit="sendChatMessage(event)" class="p-4 border-t border-border flex gap-2">
+          <input id="chatInput" type="text" placeholder="Ask VayuFit anything about your training…"
+            class="flex-1 rounded-lg border border-border bg-bg px-3.5 py-2 text-sm text-white focus:border-accent focus:outline-none" />
+          <button id="chatSendBtn" type="submit"
+            class="px-5 py-2 rounded-lg bg-accent text-black text-xs font-bold hover:opacity-90 transition">Send</button>
+        </form>
+      </div>
     </section>
 
     <!-- Tab: Profile -->
@@ -498,11 +531,87 @@ async function openDetail(id) {
   if (a.analysis_text) {
     html += `<div><h4 class="font-semibold text-white mb-2">Coaching Analysis</h4><pre class="rounded-lg border border-border bg-bg p-3 text-xs text-slate-300 font-sans">${esc(a.analysis_text)}</pre></div>`;
   }
+  html += `<div class="pt-3 border-t border-border flex justify-end">
+    <button onclick="deleteActivity(${a.id})" class="px-4 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 text-xs font-semibold hover:bg-rose-500/20 transition">Delete Workout</button>
+  </div>`;
   document.getElementById('detailBody').innerHTML = html || '<p class="text-slate-400">No extra details stored.</p>';
   document.getElementById('detailModal').classList.remove('hidden');
 }
 
 function closeDetail() { document.getElementById('detailModal').classList.add('hidden'); }
+
+async function deleteActivity(id) {
+  if (!confirm('Delete this workout and all its sets, PRs, metrics, and coaching report?')) return;
+  try {
+    await api(`/api/dashboard/activity?id=${id}`, { method: 'DELETE' });
+    closeDetail();
+    await refreshAll();
+  } catch (e) {
+    alert(`Delete failed: ${e.message}`);
+  }
+}
+
+async function downloadExport(fmt) {
+  const headers = {};
+  if (authToken) headers['X-Dashboard-Key'] = authToken;
+  const res = await fetch(`/api/dashboard/export?format=${fmt}`, { headers });
+  if (res.status === 401) { document.getElementById('authModal').classList.remove('hidden'); return; }
+  if (!res.ok) { alert(`Export failed: HTTP ${res.status}`); return; }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `vayufit-export.${fmt}`;
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function renderChatTurns(turns, focus) {
+  document.getElementById('chatFocus').textContent = focus ? `Focus: ${focus}` : 'Focus: none yet';
+  const box = document.getElementById('chatMessages');
+  if (!turns || !turns.length) {
+    box.innerHTML = '<p class="text-xs text-slate-400 text-center py-8">Ask about your latest workout, PRs (e.g. "what\\'s my bench PR?"), or weekly stats ("how\\'s this week?").</p>';
+    return;
+  }
+  box.innerHTML = turns.map(t => {
+    const isUser = t.role === 'user';
+    return `<div class="flex ${isUser ? 'justify-end' : 'justify-start'}">
+      <div class="max-w-[80%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${isUser ? 'bg-brand text-white' : 'bg-bg border border-border text-slate-200'}">
+        <pre class="font-sans">${esc(t.text)}</pre>
+      </div>
+    </div>`;
+  }).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function loadChatHistory() {
+  try {
+    const d = await api('/api/dashboard/chat/history');
+    renderChatTurns(d.turns, d.focus);
+  } catch {}
+}
+
+async function sendChatMessage(ev) {
+  ev.preventDefault();
+  const input = document.getElementById('chatInput');
+  const msg = input.value.trim();
+  if (!msg) return;
+  const btn = document.getElementById('chatSendBtn');
+  input.value = ''; btn.disabled = true; btn.textContent = 'Thinking…';
+  try {
+    const d = await api('/api/dashboard/chat', { method: 'POST', body: JSON.stringify({ message: msg }) });
+    renderChatTurns(d.turns, d.focus);
+  } catch (e) {
+    alert(`Chat error: ${e.message}`);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Send';
+  }
+}
+
+async function clearChat() {
+  await api('/api/dashboard/chat/forget', { method: 'POST', body: '{}' });
+  renderChatTurns([], null);
+}
 
 async function loadPrs() {
   const d = await api('/api/dashboard/prs');
@@ -526,14 +635,22 @@ function showIngestStatus(msg, ok = true) {
   el.textContent = msg;
 }
 
+function showIngestReport(text) {
+  const card = document.getElementById('ingestReport');
+  if (!text) { card.classList.add('hidden'); return; }
+  document.getElementById('ingestReportBody').textContent = text;
+  card.classList.remove('hidden');
+}
+
 async function submitTextWorkout() {
   const text = document.getElementById('logText').value.trim();
   if (!text) return showIngestStatus('Paste a lifting workout or 1-line run first.', false);
   const btn = document.getElementById('logTextBtn');
-  btn.disabled = true; btn.textContent = 'Analyzing…';
+  btn.disabled = true; btn.textContent = 'Analyzing with AI…';
   try {
     const res = await api('/api/dashboard/ingest', { method: 'POST', body: JSON.stringify({ text }) });
     showIngestStatus(`Saved ${res.sport_type}: "${res.title}" — ${res.summary}`);
+    showIngestReport(res.analysis_text);
     document.getElementById('logText').value = '';
     await refreshAll();
   } catch (e) {
@@ -552,7 +669,7 @@ async function submitFileWorkout() {
   const f = document.getElementById('fileInput').files[0];
   if (!f) return showIngestStatus('Choose a .gpx or .tcx file first.', false);
   const btn = document.getElementById('logFileBtn');
-  btn.disabled = true; btn.textContent = 'Uploading…';
+  btn.disabled = true; btn.textContent = 'Analyzing GPS file…';
   try {
     const buf = await f.arrayBuffer();
     const bytes = new Uint8Array(buf);
@@ -563,6 +680,7 @@ async function submitFileWorkout() {
       body: JSON.stringify({ filename: f.name, content_base64: btoa(bin) })
     });
     showIngestStatus(`Saved ${res.sport_type}: "${res.title}" — ${res.summary}`);
+    showIngestReport(res.analysis_text);
     await refreshAll();
   } catch (e) {
     showIngestStatus(`Error: ${e.message}`, false);

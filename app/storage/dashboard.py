@@ -296,3 +296,66 @@ class DashboardRepo:
                 (since,),
             ).fetchall()
         return {str(r[0]): int(r[1]) for r in rows}
+
+    def export_all_data(self) -> dict[str, Any]:
+        """Export all activities, sets, and PRs for downloadable JSON/CSV backups."""
+        with self._db.connection() as conn:
+            act_rows = conn.execute(
+                """
+                SELECT strava_id, sport_type, title, start_date, duration_s
+                FROM activities
+                ORDER BY start_date DESC
+                """
+            ).fetchall()
+            set_rows = conn.execute(
+                """
+                SELECT es.strava_id, a.start_date, a.title, es.exercise_name,
+                       es.set_index, es.set_type, es.weight_kg, es.reps
+                FROM exercise_sets es
+                JOIN activities a ON a.strava_id = es.strava_id
+                ORDER BY a.start_date DESC, es.id ASC
+                """
+            ).fetchall()
+            pr_rows = conn.execute(
+                """
+                SELECT source_id, exercise_template_key, record_type, value, achieved_at
+                FROM personal_records
+                ORDER BY achieved_at DESC
+                """
+            ).fetchall()
+        return {
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "activities": [
+                {
+                    "id": int(r[0]),
+                    "sport_type": r[1],
+                    "title": r[2],
+                    "start_date": r[3].isoformat() if r[3] else "",
+                    "duration_s": int(r[4] or 0),
+                }
+                for r in act_rows
+            ],
+            "sets": [
+                {
+                    "activity_id": int(r[0]),
+                    "start_date": r[1].isoformat() if r[1] else "",
+                    "activity_title": r[2],
+                    "exercise_name": r[3],
+                    "set_index": int(r[4]),
+                    "set_type": r[5],
+                    "weight_kg": float(r[6]),
+                    "reps": int(r[7]),
+                }
+                for r in set_rows
+            ],
+            "personal_records": [
+                {
+                    "activity_id": int(r[0]),
+                    "exercise_key": r[1],
+                    "record_type": r[2],
+                    "value": float(r[3]),
+                    "achieved_at": r[4].isoformat() if r[4] else "",
+                }
+                for r in pr_rows
+            ],
+        }

@@ -68,6 +68,14 @@ class _FakeDashboardRepo:
     def get_activity_calendar(self, weeks=12):
         return {"2026-07-01": 1}
 
+    def export_all_data(self):
+        return {
+            "exported_at": "2026-07-01T10:00:00+00:00",
+            "activities": [{"id": 1, "sport_type": "WeightTraining", "title": "Push", "start_date": "2026-07-01", "duration_s": 3600}],
+            "sets": [{"activity_id": 1, "start_date": "2026-07-01", "activity_title": "Push", "exercise_name": "Bench Press", "set_index": 0, "set_type": "normal", "weight_kg": 80.0, "reps": 8}],
+            "personal_records": [{"activity_id": 1, "exercise_key": "bench_press", "record_type": "best_e1rm", "value": 100.0, "achieved_at": "2026-07-01"}],
+        }
+
 
 class _FakeProfileRepo:
     def __init__(self):
@@ -86,6 +94,8 @@ class _FakeHistory:
     def __init__(self):
         self.strength_saved = 0
         self.endurance_saved = 0
+        self.briefings_saved = 0
+        self.deleted_ids: list[int] = []
 
     def get_previous_occurrence(self, key, before):
         return None
@@ -104,6 +114,15 @@ class _FakeHistory:
 
     def record_endurance_session(self, *, activity_raw_json, context):
         self.endurance_saved += 1
+
+    def record_briefing(self, *, source_id, message_ids, analysis_text):
+        self.briefings_saved += 1
+
+    def delete_activity(self, activity_id: int) -> bool:
+        if activity_id == 1:
+            self.deleted_ids.append(activity_id)
+            return True
+        return False
 
 
 def test_dashboard_ui_and_api_endpoints():
@@ -156,14 +175,28 @@ def test_dashboard_ui_and_api_endpoints():
     )
     assert st == 200 and profile_repo.get().training_goal == "Sub-22 5k"
 
-    # Ingest lifting paste
+    # Ingest lifting paste (generates & persists AI/deterministic coaching report)
     st, body = _wsgi_call(
         app,
         "POST",
         "/api/dashboard/ingest",
         body=json.dumps({"text": "Bench Press (Barbell)\nSet 1: 80 kg x 8\n"}).encode(),
     )
-    assert st == 200 and hist.strength_saved == 1
+    ingest_data = json.loads(body)
+    assert st == 200 and hist.strength_saved == 1 and hist.briefings_saved == 1
+    assert ingest_data["analysis_text"] and ingest_data["headline"]
+
+    # Delete workout (found + not found)
+    st, body = _wsgi_call(app, "DELETE", "/api/dashboard/activity", query="id=1")
+    assert st == 200 and json.loads(body)["deleted"] is True and hist.deleted_ids == [1]
+    st, _ = _wsgi_call(app, "DELETE", "/api/dashboard/activity", query="id=999")
+    assert st == 404
+
+    # Export JSON and CSV
+    st, body = _wsgi_call(app, "GET", "/api/dashboard/export", query="format=json")
+    assert st == 200 and json.loads(body)["activities"][0]["id"] == 1
+    st, body = _wsgi_call(app, "GET", "/api/dashboard/export", query="format=csv")
+    assert st == 200 and b"record_kind" in body and b"Bench Press" in body
 
     # Ingest 1-line run
     st, body = _wsgi_call(
@@ -207,3 +240,50 @@ def test_dashboard_auth_guard_when_password_set():
 
     st, _ = _wsgi_call(app, "GET", "/api/dashboard/overview", headers={"X-Dashboard-Key": "super-secret-password"})
     assert st == 200
+
+
+def test_dashboard_chat_lifecycle():
+    from app.memory.session import SessionManager
+    from app.models.agent_io import ConversationReply, OrchestratorOutput
+    from app.models.enums import Intent
+
+    deps = SimpleNamespace(
+        owner_chat_id=42,
+        profile_repo=_FakeProfileRepo(),
+        exercise_history=_FakeHistory(),
+        muscle_resolver=None,
+        session_manager=SessionManager(FakeRedis(), 1800),
+        orchestrator=SimpleNamespace(
+            route=lambda **kw: OrchestratorOutput(intent=Intent.HISTORY_QUERY, needs_data=["none"])
+        ),
+        conversation=SimpleNamespace(
+            reply=lambda **kw: ConversationReply(reply_markdown="Your push/pull looks balanced.")
+        ),
+        db=None,
+    )
+    app = create_app(
+        settings=make_test_settings(dashboard_password=None),
+        db=object(),
+        redis=FakeRedis(),
+        event_log=FakeEventLog(),
+        queue=object(),
+        token_store=object(),
+        telegram=object(),
+        worker_deps=deps,
+        dashboard_repo=_FakeDashboardRepo(),
+    )
+
+    st, body = _wsgi_call(app, "POST", "/api/dashboard/chat", body=json.dumps({"message": "How is my balance?"}).encode())
+    assert st == 200
+    data = json.loads(body)
+    assert "balanced" in data["reply"]
+    assert len(data["turns"]) == 2
+
+    st, body = _wsgi_call(app, "GET", "/api/dashboard/chat/history")
+    assert st == 200 and len(json.loads(body)["turns"]) == 2
+
+    st, _ = _wsgi_call(app, "POST", "/api/dashboard/chat/forget", body=b"{}")
+    assert st == 200
+
+    st, body = _wsgi_call(app, "GET", "/api/dashboard/chat/history")
+    assert st == 200 and json.loads(body)["turns"] == []

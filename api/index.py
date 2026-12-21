@@ -70,6 +70,7 @@ def create_app(
                 read_query(environ),
                 read_headers(environ),
                 dashboard_repo=_dashboard_repo,
+                worker_deps=_worker_deps,
                 dashboard_password=_dashboard_password,
             )
 
@@ -123,6 +124,7 @@ def create_app(
                 profile_repo=_profile_repo,
                 exercise_history=_exercise_history,
                 muscle_resolver=_muscle_resolver,
+                worker_deps=_worker_deps,
                 dashboard_password=_dashboard_password,
             )
 
@@ -160,6 +162,17 @@ def create_app(
 
         return WebResponse.json(404, {"error": "not found"})
 
+    def _route_delete(path: str, environ: dict[str, Any]) -> WebResponse:
+        if path.startswith("/api/dashboard/"):
+            return dashboard.handle_api_delete(
+                path,
+                read_query(environ),
+                read_headers(environ),
+                exercise_history=_exercise_history,
+                dashboard_password=_dashboard_password,
+            )
+        return WebResponse.json(405, {"error": "method not allowed"})
+
     def wsgi_app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
         method = environ.get("REQUEST_METHOD", "GET")
         path = environ.get("PATH_INFO", "")
@@ -167,6 +180,8 @@ def create_app(
             response = _route_get(path, environ)
         elif method == "POST":
             response = _route_post(path, environ)
+        elif method == "DELETE":
+            response = _route_delete(path, environ)
         else:
             response = WebResponse.json(405, {"error": "method not allowed"})
         return wsgi_response(response, start_response)
