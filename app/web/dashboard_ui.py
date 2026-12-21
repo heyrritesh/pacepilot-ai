@@ -81,6 +81,8 @@ DASHBOARD_HTML = """<!doctype html>
         <button data-tab="prs" onclick="switchTab('prs')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">PRs</button>
         <button data-tab="log" onclick="switchTab('log')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">+ Log Workout</button>
         <button data-tab="chat" onclick="switchTab('chat'); loadChatHistory()" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">AI Coach Chat</button>
+        <button data-tab="readiness" onclick="switchTab('readiness'); loadReadiness()" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">Readiness</button>
+        <button data-tab="muscles" onclick="switchTab('muscles'); loadMuscles()" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">Muscles</button>
         <button data-tab="profile" onclick="switchTab('profile')" class="tab-btn px-3.5 py-1.5 rounded-lg border border-border text-xs font-semibold text-slate-300 hover:text-white transition">Profile</button>
       </nav>
     </header>
@@ -144,6 +146,73 @@ DASHBOARD_HTML = """<!doctype html>
             <span class="w-3 h-3 rounded-sm heat-2"></span>
             <span class="w-3 h-3 rounded-sm heat-3"></span>
             <span>More</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- New Analytics Charts Row -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-sm font-semibold text-white">Push vs Pull (30d)</h2>
+            <span id="ppBadge" class="text-[11px] px-2 py-0.5 rounded-full bg-bg text-slate-300">—</span>
+          </div>
+          <div class="h-52 relative"><canvas id="pushPullChart"></canvas></div>
+          <p id="ppEmpty" class="hidden text-xs text-slate-400 text-center py-6">No push/pull volume recorded yet.</p>
+        </div>
+
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <h2 class="text-sm font-semibold text-white mb-3">Rep-Range Mix (30d)</h2>
+          <div class="h-52 relative"><canvas id="repMixChart"></canvas></div>
+          <p id="repMixEmpty" class="hidden text-xs text-slate-400 text-center py-6">No working sets recorded yet.</p>
+        </div>
+
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <h2 class="text-sm font-semibold text-white mb-3">Running Distance & Pace</h2>
+          <div class="h-52 relative"><canvas id="runChart"></canvas></div>
+          <p id="runEmpty" class="hidden text-xs text-slate-400 text-center py-6">No runs logged yet.</p>
+        </div>
+      </div>
+
+      <!-- Smart Coaching Insights Panel -->
+      <div class="rounded-xl border border-border bg-panel p-5 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-white">Smart Sports-Science Insights</h2>
+            <p class="text-xs text-slate-400">Pure-Python stalled-lift/deload alerts, muscle frequency gaps, next-session targets & relative strength.</p>
+          </div>
+          <span id="readinessBanner" class="hidden text-xs px-3 py-1 rounded-full bg-amber-500/15 text-amber-300 font-semibold">Low readiness detected — loads reduced ~8%</span>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="space-y-4">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-400 mb-2">Stalled Lifts & Deload Alerts (3+ Sessions)</h3>
+              <div id="stalledBox" class="space-y-2 text-xs text-slate-300"></div>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-400 mb-2">Muscle Frequency Gaps (&lt;2x / 7 Days)</h3>
+              <div id="freqGapBox" class="flex flex-wrap gap-2 text-xs"></div>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-400 mb-2">Relative Strength (Best e1RM / Bodyweight)</h3>
+              <div id="relStrengthBox" class="space-y-1.5 text-xs"></div>
+            </div>
+          </div>
+          <div>
+            <h3 class="text-xs uppercase tracking-wider text-slate-400 mb-2">Recommended Next-Session Weights</h3>
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs">
+                <thead class="text-slate-400 border-b border-border">
+                  <tr>
+                    <th class="text-left py-1.5">Exercise</th>
+                    <th class="text-right py-1.5">Last</th>
+                    <th class="text-right py-1.5">Target</th>
+                    <th class="text-right py-1.5">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="nextWeightRows" class="divide-y divide-border"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
@@ -261,6 +330,103 @@ DASHBOARD_HTML = """<!doctype html>
       </div>
     </section>
 
+    <!-- Tab: Readiness -->
+    <section id="tab-readiness" class="tab-pane hidden mt-6 space-y-6">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="rounded-xl border border-border bg-panel p-5 space-y-3">
+          <h2 class="text-sm font-semibold text-white">Log Daily Bodyweight & Readiness</h2>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Date</label>
+              <input id="rDate" type="date" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Bodyweight (kg)</label>
+              <input id="rBw" type="number" step="0.1" placeholder="e.g. 74.5" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Sleep (hours)</label>
+              <input id="rSleep" type="number" step="0.5" placeholder="e.g. 7.5" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Soreness (1–10)</label>
+              <input id="rSore" type="number" min="1" max="10" placeholder="1=fresh, 10=wrecked" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Energy (1–10)</label>
+              <input id="rEnergy" type="number" min="1" max="10" placeholder="1=low, 10=peak" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Notes</label>
+              <input id="rNotes" type="text" placeholder="Optional note" class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+            </div>
+          </div>
+          <button onclick="saveReadiness()" class="px-4 py-2 rounded-lg bg-accent text-black text-xs font-bold hover:opacity-90 transition">Save Readiness Entry</button>
+          <p id="rStatus" class="hidden text-xs"></p>
+        </div>
+
+        <div class="rounded-xl border border-border bg-panel p-5">
+          <h2 class="text-sm font-semibold text-white mb-3">Bodyweight & Sleep Trend</h2>
+          <div class="h-60 relative"><canvas id="readinessChart"></canvas></div>
+          <p id="readinessEmpty" class="hidden text-xs text-slate-400 text-center py-8">Log your first daily readiness entry to track bodyweight and recovery.</p>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-border bg-panel overflow-hidden">
+        <div class="px-5 py-3 border-b border-border"><h2 class="text-sm font-semibold text-white">Recent Readiness Logs</h2></div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs">
+            <thead class="text-slate-400 bg-bg/60 uppercase">
+              <tr>
+                <th class="text-left px-5 py-2.5">Date</th>
+                <th class="text-right px-5 py-2.5">BW (kg)</th>
+                <th class="text-right px-5 py-2.5">Sleep</th>
+                <th class="text-right px-5 py-2.5">Soreness</th>
+                <th class="text-right px-5 py-2.5">Energy</th>
+                <th class="text-left px-5 py-2.5">Notes</th>
+                <th class="text-right px-5 py-2.5"></th>
+              </tr>
+            </thead>
+            <tbody id="readinessRows" class="divide-y divide-border"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Muscles -->
+    <section id="tab-muscles" class="tab-pane hidden mt-6 space-y-6">
+      <div class="rounded-xl border border-border bg-panel p-5 space-y-3">
+        <h2 class="text-sm font-semibold text-white">Override Exercise Muscle Mapping</h2>
+        <p class="text-xs text-slate-400">Saved with <code>source='manual'</code> — protected from automatic LLM overwrites. Allowed groups: <span id="allowedGroupsHint" class="font-mono text-slate-300"></span></p>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <input id="mName" type="text" placeholder="Exercise name (e.g. Cable Crossover)" class="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+          <input id="mPrimary" type="text" placeholder="Primary (comma-sep, e.g. chest)" class="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+          <input id="mSecondary" type="text" placeholder="Secondary (optional, e.g. shoulders, triceps)" class="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-white" />
+        </div>
+        <button onclick="saveMuscleOverride()" class="px-4 py-2 rounded-lg bg-accent text-black text-xs font-bold hover:opacity-90 transition">Save Manual Override</button>
+        <p id="mStatus" class="hidden text-xs"></p>
+      </div>
+
+      <div class="rounded-xl border border-border bg-panel overflow-hidden">
+        <div class="px-5 py-3 border-b border-border"><h2 class="text-sm font-semibold text-white">Learned & Manual Exercise Mappings</h2></div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs">
+            <thead class="text-slate-400 bg-bg/60 uppercase">
+              <tr>
+                <th class="text-left px-5 py-2.5">Exercise</th>
+                <th class="text-left px-5 py-2.5">Primary</th>
+                <th class="text-left px-5 py-2.5">Secondary</th>
+                <th class="text-left px-5 py-2.5">Source</th>
+                <th class="text-right px-5 py-2.5">Edit</th>
+              </tr>
+            </thead>
+            <tbody id="muscleMapRows" class="divide-y divide-border"></tbody>
+          </table>
+        </div>
+        <p id="muscleMapEmpty" class="hidden text-xs text-slate-400 text-center py-8">No runtime-learned mappings yet. Log an uncommon exercise or add a manual override above.</p>
+      </div>
+    </section>
+
     <!-- Tab: Profile -->
     <section id="tab-profile" class="tab-pane hidden mt-6">
       <div class="max-w-xl rounded-xl border border-border bg-panel p-6 space-y-4">
@@ -309,6 +475,7 @@ DASHBOARD_HTML = """<!doctype html>
 
 <script>
 let volumeChart = null, e1rmChart = null, muscleChart = null;
+let pushPullChart = null, repMixChart = null, runChart = null, readinessChart = null;
 let authToken = localStorage.getItem('vayufit_dash_key') || '';
 
 async function api(path, opts = {}) {
@@ -715,6 +882,249 @@ async function saveProfile() {
   status.classList.remove('hidden');
 }
 
+async function loadInsights() {
+  const d = await api('/api/dashboard/insights');
+  document.getElementById('readinessBanner').classList.toggle('hidden', !d.low_readiness_active);
+
+  const stalledBox = document.getElementById('stalledBox');
+  if (!d.stalled_lifts.length) {
+    stalledBox.innerHTML = '<div class="rounded-lg border border-border bg-bg px-3 py-2 text-emerald-300">No stalled lifts detected — keep progressing!</div>';
+  } else {
+    stalledBox.innerHTML = d.stalled_lifts.map(s => `<div class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+      <div class="font-semibold text-amber-200">${esc(s.exercise_name)} (${s.change_pct}% over ${s.sessions_checked} sessions)</div>
+      <div class="text-slate-300 mt-0.5">${esc(s.recommendation)}</div>
+    </div>`).join('');
+  }
+
+  const gapBox = document.getElementById('freqGapBox');
+  if (!d.frequency_gaps.length) {
+    gapBox.innerHTML = '<span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300">All core muscles trained 2x+ this week</span>';
+  } else {
+    gapBox.innerHTML = d.frequency_gaps.map(g => `<span class="px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">${esc(g.muscle)} (${g.sessions_7d}/${g.target_7d}x)</span>`).join('');
+  }
+
+  const relBox = document.getElementById('relStrengthBox');
+  if (!d.relative_strength.length) {
+    relBox.innerHTML = '<div class="text-slate-400">Log your bodyweight in Readiness or Profile to see e1RM / BW ratios.</div>';
+  } else {
+    relBox.innerHTML = d.relative_strength.map(r => `<div class="flex items-center justify-between rounded-lg border border-border bg-bg px-3 py-1.5">
+      <span class="text-slate-200">${esc(r.exercise_name)}</span>
+      <span class="font-mono text-accent">${r.ratio_bw.toFixed(2)}x BW <span class="text-slate-500">(${r.best_e1rm_kg} kg)</span></span>
+    </div>`).join('');
+  }
+
+  const wRows = document.getElementById('nextWeightRows');
+  if (!d.next_session_weights.length) {
+    wRows.innerHTML = '<tr><td colspan="4" class="py-4 text-center text-slate-400">Log a strength session to unlock load targets.</td></tr>';
+  } else {
+    wRows.innerHTML = d.next_session_weights.map(w => {
+      const cls = w.status === 'progress' ? 'text-emerald-300' : (w.status === 'deload' ? 'text-amber-300' : 'text-blue-300');
+      return `<tr title="${esc(w.reason)}">
+        <td class="py-2 text-slate-200">${esc(w.exercise_name)}</td>
+        <td class="py-2 text-right font-mono text-slate-400">${w.last_weight_kg}x${w.last_reps}</td>
+        <td class="py-2 text-right font-mono text-white font-semibold">${w.target_weight_kg} kg</td>
+        <td class="py-2 text-right uppercase text-[10px] font-bold ${cls}">${esc(w.status)}</td>
+      </tr>`;
+    }).join('');
+  }
+}
+
+async function loadAnalyticsCharts() {
+  const d = await api('/api/dashboard/charts/analytics?days=30');
+  // Push vs Pull
+  const pp = d.push_pull;
+  const ppEmpty = document.getElementById('ppEmpty');
+  const ppCanvas = document.getElementById('pushPullChart');
+  document.getElementById('ppBadge').textContent = pp.ratio !== null ? `${pp.ratio.toFixed(2)} (${pp.status})` : pp.status;
+  if (pp.push_kg + pp.pull_kg <= 0) {
+    ppEmpty.classList.remove('hidden'); ppCanvas.parentElement.classList.add('hidden');
+  } else {
+    ppEmpty.classList.add('hidden'); ppCanvas.parentElement.classList.remove('hidden');
+    if (pushPullChart) pushPullChart.destroy();
+    pushPullChart = new Chart(ppCanvas, {
+      type: 'doughnut',
+      data: { labels: ['Push (kg)', 'Pull (kg)'], datasets: [{ data: [pp.push_kg, pp.pull_kg], backgroundColor: ['#4f8ff7', '#4ff7a8'], borderWidth: 0 }] },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: '#cbd5e1', font: { size: 11 } } } } }
+    });
+  }
+
+  // Rep-Range Mix
+  const rm = d.rep_range_mix;
+  const rmEmpty = document.getElementById('repMixEmpty');
+  const rmCanvas = document.getElementById('repMixChart');
+  if (!rm.total_sets) {
+    rmEmpty.classList.remove('hidden'); rmCanvas.parentElement.classList.add('hidden');
+  } else {
+    rmEmpty.classList.add('hidden'); rmCanvas.parentElement.classList.remove('hidden');
+    if (repMixChart) repMixChart.destroy();
+    repMixChart = new Chart(rmCanvas, {
+      type: 'doughnut',
+      data: {
+        labels: ['Strength (1–5)', 'Hypertrophy (6–12)', 'Endurance (13+)'],
+        datasets: [{ data: [rm.counts.strength, rm.counts.hypertrophy, rm.counts.endurance], backgroundColor: ['#f59e0b', '#4ff7a8', '#4f8ff7'], borderWidth: 0 }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: '#cbd5e1', font: { size: 11 } } } } }
+    });
+  }
+
+  // Running Distance & Pace Trend
+  const rt = d.running_trend;
+  const rEmpty = document.getElementById('runEmpty');
+  const rCanvas = document.getElementById('runChart');
+  if (!rt.length) {
+    rEmpty.classList.remove('hidden'); rCanvas.parentElement.classList.add('hidden');
+  } else {
+    rEmpty.classList.add('hidden'); rCanvas.parentElement.classList.remove('hidden');
+    if (runChart) runChart.destroy();
+    runChart = new Chart(rCanvas, {
+      type: 'bar',
+      data: {
+        labels: rt.map(r => r.date),
+        datasets: [
+          { label: 'Distance (km)', data: rt.map(r => r.distance_km), backgroundColor: 'rgba(79,143,247,0.65)', yAxisID: 'y' },
+          { type: 'line', label: 'Pace (min/km)', data: rt.map(r => r.pace_min_per_km), borderColor: '#f59e0b', backgroundColor: '#f59e0b', tension: 0.3, yAxisID: 'y1' }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: 'bottom', labels: { color: '#cbd5e1', font: { size: 10 } } } },
+        scales: {
+          x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e2533' } },
+          y: { position: 'left', ticks: { color: '#94a3b8' }, grid: { color: '#1e2533' } },
+          y1: { position: 'right', reverse: true, ticks: { color: '#f59e0b' }, grid: { display: false } }
+        }
+      }
+    });
+  }
+}
+
+async function loadReadiness() {
+  if (!document.getElementById('rDate').value) {
+    document.getElementById('rDate').value = new Date().toISOString().slice(0, 10);
+  }
+  const d = await api('/api/dashboard/readiness?limit=30');
+  const rows = document.getElementById('readinessRows');
+  const empty = document.getElementById('readinessEmpty');
+  const canvas = document.getElementById('readinessChart');
+  if (!d.entries.length) {
+    rows.innerHTML = '<tr><td colspan="7" class="py-6 text-center text-slate-400">No entries yet.</td></tr>';
+    empty.classList.remove('hidden'); canvas.parentElement.classList.add('hidden');
+    return;
+  }
+  empty.classList.add('hidden'); canvas.parentElement.classList.remove('hidden');
+  rows.innerHTML = [...d.entries].reverse().map(e => `<tr>
+    <td class="px-5 py-2 text-slate-200">${esc(e.log_date)}</td>
+    <td class="px-5 py-2 text-right font-mono text-accent">${e.bodyweight_kg ?? '—'}</td>
+    <td class="px-5 py-2 text-right font-mono text-brand">${e.sleep_hours ?? '—'}</td>
+    <td class="px-5 py-2 text-right">${e.soreness ?? '—'}</td>
+    <td class="px-5 py-2 text-right">${e.energy ?? '—'}</td>
+    <td class="px-5 py-2 text-slate-400">${esc(e.notes)}</td>
+    <td class="px-5 py-2 text-right"><button onclick="deleteReadiness('${esc(e.log_date)}')" class="text-rose-400 hover:text-rose-300">Delete</button></td>
+  </tr>`).join('');
+  if (readinessChart) readinessChart.destroy();
+  readinessChart = new Chart(canvas, {
+    type: 'line',
+    data: {
+      labels: d.entries.map(e => e.log_date),
+      datasets: [
+        { label: 'Bodyweight (kg)', data: d.entries.map(e => e.bodyweight_kg), borderColor: '#4ff7a8', spanGaps: true, yAxisID: 'y' },
+        { label: 'Sleep (hrs)', data: d.entries.map(e => e.sleep_hours), borderColor: '#4f8ff7', spanGaps: true, yAxisID: 'y1' }
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', labels: { color: '#cbd5e1', font: { size: 11 } } } },
+      scales: {
+        x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e2533' } },
+        y: { position: 'left', ticks: { color: '#4ff7a8' }, grid: { color: '#1e2533' } },
+        y1: { position: 'right', ticks: { color: '#4f8ff7' }, grid: { display: false } }
+      }
+    }
+  });
+}
+
+async function saveReadiness() {
+  const status = document.getElementById('rStatus');
+  const numOrNull = id => { const v = document.getElementById(id).value; return v === '' ? null : Number(v); };
+  try {
+    await api('/api/dashboard/readiness', {
+      method: 'POST',
+      body: JSON.stringify({
+        log_date: document.getElementById('rDate').value,
+        bodyweight_kg: numOrNull('rBw'),
+        sleep_hours: numOrNull('rSleep'),
+        soreness: numOrNull('rSore'),
+        energy: numOrNull('rEnergy'),
+        notes: document.getElementById('rNotes').value.trim(),
+      })
+    });
+    status.className = 'text-xs text-emerald-300';
+    status.textContent = 'Readiness saved & relative strength updated.';
+    await Promise.all([loadReadiness(), loadInsights(), loadOverview()]);
+  } catch (e) {
+    status.className = 'text-xs text-rose-400';
+    status.textContent = `Error: ${e.message}`;
+  }
+  status.classList.remove('hidden');
+}
+
+async function deleteReadiness(dt) {
+  await api(`/api/dashboard/readiness?date=${encodeURIComponent(dt)}`, { method: 'DELETE' });
+  await Promise.all([loadReadiness(), loadInsights()]);
+}
+
+async function loadMuscles() {
+  const d = await api('/api/dashboard/muscles');
+  document.getElementById('allowedGroupsHint').textContent = d.allowed_groups.join(', ');
+  const rows = document.getElementById('muscleMapRows');
+  const empty = document.getElementById('muscleMapEmpty');
+  if (!d.mappings.length) {
+    rows.innerHTML = ''; empty.classList.remove('hidden'); return;
+  }
+  empty.classList.add('hidden');
+  rows.innerHTML = d.mappings.map(m => {
+    const badge = m.source === 'manual' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-blue-500/15 text-blue-300';
+    const prim = m.primary_groups.join(', ');
+    const sec = m.secondary_groups.join(', ');
+    return `<tr>
+      <td class="px-5 py-2.5 text-white font-medium">${esc(m.display_name)}</td>
+      <td class="px-5 py-2.5 text-slate-200">${esc(prim)}</td>
+      <td class="px-5 py-2.5 text-slate-400">${esc(sec || '—')}</td>
+      <td class="px-5 py-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badge}">${esc(m.source)}</span></td>
+      <td class="px-5 py-2.5 text-right"><button onclick="prefillMuscle(${esc(JSON.stringify(m.display_name))}, ${esc(JSON.stringify(prim))}, ${esc(JSON.stringify(sec))})" class="text-brand hover:underline">Edit</button></td>
+    </tr>`;
+  }).join('');
+}
+
+function prefillMuscle(name, prim, sec) {
+  document.getElementById('mName').value = name;
+  document.getElementById('mPrimary').value = prim;
+  document.getElementById('mSecondary').value = sec;
+  document.getElementById('mName').focus();
+}
+
+async function saveMuscleOverride() {
+  const status = document.getElementById('mStatus');
+  const splitList = id => document.getElementById(id).value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  try {
+    await api('/api/dashboard/muscles', {
+      method: 'POST',
+      body: JSON.stringify({
+        display_name: document.getElementById('mName').value.trim(),
+        primary_groups: splitList('mPrimary'),
+        secondary_groups: splitList('mSecondary'),
+      })
+    });
+    status.className = 'text-xs text-emerald-300';
+    status.textContent = 'Manual override saved (protected from LLM overwrites).';
+    await loadMuscles();
+  } catch (e) {
+    status.className = 'text-xs text-rose-400';
+    status.textContent = `Error: ${e.message}`;
+  }
+  status.classList.remove('hidden');
+}
+
 async function refreshAll() {
   await Promise.all([
     loadOverview(),
@@ -722,6 +1132,8 @@ async function refreshAll() {
     loadExercisesAndE1rm(),
     loadMuscleChart(),
     loadHeatmap(),
+    loadAnalyticsCharts(),
+    loadInsights(),
     loadHistory(),
     loadPrs(),
   ]);

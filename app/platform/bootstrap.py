@@ -20,6 +20,7 @@ from app.storage.muscle_map import LearnedMuscleMapRepo
 from app.storage.oauth_tokens import PostgresTokenStore
 from app.storage.profile import ProfileRepo
 from app.storage.queue import QStashQueue
+from app.storage.readiness import ReadinessRepo
 from app.storage.redis import UpstashRedis
 from app.storage.redis_lock import RedisLock
 from app.web.worker import WorkerDeps
@@ -67,6 +68,8 @@ def build_worker_deps(settings: Settings) -> WorkerDeps:
     redis = build_redis(settings)
     gemini = build_gemini_client(settings, redis)
     token_store = build_token_store(settings, db)
+    muscle_map_repo = LearnedMuscleMapRepo(db)
+    readiness_repo = ReadinessRepo(db)
 
     return WorkerDeps(
         owner_chat_id=settings.telegram_owner_chat_id,
@@ -83,7 +86,7 @@ def build_worker_deps(settings: Settings) -> WorkerDeps:
         exercise_history=ExerciseHistoryRepo(db, cache_ttl_days=settings.strava_cache_ttl_days),
         event_log=EventLog(db),
         muscle_resolver=MuscleMapResolver(
-            LearnedMuscleMapRepo(db),
+            muscle_map_repo,
             gemini,
             settings.gemini_model_orchestrator,
         ),
@@ -93,4 +96,6 @@ def build_worker_deps(settings: Settings) -> WorkerDeps:
         briefing_min_duration_seconds=settings.briefing_min_duration_seconds,
         briefing_min_distance_meters=settings.briefing_min_distance_meters,
         gemini_usage_fn=gemini.daily_usage,
+        muscle_map_repo=muscle_map_repo,
+        readiness_repo=readiness_repo,
     )

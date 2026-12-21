@@ -90,6 +90,8 @@ class WorkerDeps:
     briefing_min_duration_seconds: int = 0
     briefing_min_distance_meters: int = 0
     gemini_usage_fn: Any | None = None
+    muscle_map_repo: Any | None = None
+    readiness_repo: Any | None = None
 
 
 def handle_post(
@@ -571,9 +573,12 @@ def _handle_command(text: str, chat_id: int, deps: WorkerDeps) -> None:
             "- `/chart [exercise]` — render a progress chart\n"
             "- `/compare` — compare your latest session to last time\n"
             "- `/profile [goal <text>]` — view profile or update your training goal\n"
+            "- `/muscles [exercise = primary | secondary]` — view or override learned muscle mappings\n"
             "- `/forget` — clear current conversation memory\n"
             "- `/debug` — recent event log and API call usage",
         )
+    elif command == "/muscles":
+        _handle_muscles_command(args, chat_id, deps)
     elif command == "/last":
         _handle_last_command(chat_id, deps)
     elif command == "/week":
@@ -661,6 +666,64 @@ def _handle_chart_command(args: str, chat_id: int, deps: WorkerDeps) -> None:
             deps.telegram.send_photo(chat_id, photo, caption_html="Recent session volume trend")
             return
     deps.telegram.send_markdown(chat_id, "Pass an exercise name (e.g. `/chart Bench Press`) or ask naturally.")
+
+
+def _handle_muscles_command(args: str, chat_id: int, deps: WorkerDeps) -> None:
+    from app.metrics.muscle_resolver import ALLOWED_GROUPS
+
+    repo = deps.muscle_map_repo
+    if repo is None:
+        deps.telegram.send_markdown(chat_id, "Muscle-map repository is unavailable in this environment.")
+        return
+
+    if not args:
+        rows = repo.all()
+        if not rows:
+            deps.telegram.send_markdown(
+                chat_id,
+                "No LLM-learned muscle mappings yet.\n"
+                "Override syntax: `/muscles Bench Press = chest | triceps, shoulders`",
+            )
+            return
+        lines = ["**Learned Exercise Muscle Mappings**"]
+        for _key, display, primary, secondary, source in rows[:25]:
+            sec = f" | secondary: {', '.join(secondary)}" if secondary else ""
+            lines.append(f"- {display} (`{source}`): **{', '.join(primary)}**{sec}")
+        lines.append("\nOverride: `/muscles <name> = <primary1,primary2> | <secondary1,secondary2>`")
+        deps.telegram.send_markdown(chat_id, "\n".join(lines))
+        return
+
+    if "=" not in args:
+        deps.telegram.send_markdown(
+            chat_id,
+            "Usage: `/muscles <exercise> = <primary1,primary2> | <secondary1,secondary2>`\n"
+            f"Allowed groups: `{', '.join(sorted(ALLOWED_GROUPS))}`",
+        )
+        return
+
+    name_part, groups_part = args.split("=", maxsplit=1)
+    display_name = name_part.strip()
+    prim_raw, sec_raw = (groups_part.split("|", maxsplit=1) + [""])[:2]
+    primary = [g.strip().lower() for g in prim_raw.split(",") if g.strip()]
+    secondary = [g.strip().lower() for g in sec_raw.split(",") if g.strip()]
+
+    invalid = [g for g in primary + secondary if g not in ALLOWED_GROUPS]
+    if invalid or not display_name or not primary:
+        deps.telegram.send_markdown(
+            chat_id,
+            f"Invalid group(s) or missing primary group. Allowed: `{', '.join(sorted(ALLOWED_GROUPS))}`",
+        )
+        return
+
+    secondary = [g for g in secondary if g not in primary]
+    key = normalize_exercise_name(display_name)
+    repo.save(key, display_name, primary, secondary, source="manual")
+    deps.telegram.send_markdown(
+        chat_id,
+        f"Saved manual override for **{display_name}**: primary `{', '.join(primary)}`"
+        + (f", secondary `{', '.join(secondary)}`" if secondary else "")
+        + ". Auto-resolve will never overwrite this.",
+    )
 
 
 def _handle_debug_command(chat_id: int, deps: WorkerDeps) -> None:

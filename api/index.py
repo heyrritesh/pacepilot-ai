@@ -169,6 +169,7 @@ def create_app(
                 read_query(environ),
                 read_headers(environ),
                 exercise_history=_exercise_history,
+                worker_deps=_worker_deps,
                 dashboard_password=_dashboard_password,
             )
         return WebResponse.json(405, {"error": "method not allowed"})

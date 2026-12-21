@@ -6,13 +6,14 @@ import csv
 import io
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from app.agents.data_agent import build_endurance_context, build_strength_context
 from app.agents.endurance_analyst import deterministic_endurance_analysis
 from app.agents.strength_analyst import deterministic_strength_analysis
 from app.metrics.muscle_mapping import normalize_exercise_name
+from app.metrics.muscle_resolver import ALLOWED_GROUPS
 from app.models.enums import FocusType
 from app.models.session import EntityRef, FocusRef, Turn
 from app.parsers.gpx_tcx import parse_activity_file
@@ -110,6 +111,31 @@ def handle_api_get(
         if path == "/api/dashboard/chat/history":
             return _handle_chat_history(worker_deps)
 
+        if path == "/api/dashboard/insights":
+            readiness_repo = getattr(worker_deps, "readiness_repo", None)
+            latest_r = readiness_repo.latest() if readiness_repo is not None else None
+            return WebResponse.json(200, dashboard_repo.get_training_insights(latest_readiness=latest_r))
+
+        if path == "/api/dashboard/charts/analytics":
+            days = min(max(int(query.get("days", "30")), 1), 365)
+            return WebResponse.json(200, dashboard_repo.get_chart_analytics(days=days))
+
+        if path == "/api/dashboard/muscles":
+            return WebResponse.json(
+                200,
+                {
+                    "mappings": dashboard_repo.list_learned_muscles(),
+                    "allowed_groups": sorted(ALLOWED_GROUPS),
+                },
+            )
+
+        if path == "/api/dashboard/readiness":
+            readiness_repo = getattr(worker_deps, "readiness_repo", None)
+            if readiness_repo is None:
+                return WebResponse.json(200, {"entries": []})
+            limit = min(max(int(query.get("limit", "30")), 1), 180)
+            return WebResponse.json(200, {"entries": readiness_repo.list_recent(limit=limit)})
+
         return WebResponse.json(404, {"error": "not found"})
     except ValueError as exc:
         return WebResponse.json(400, {"error": str(exc)})
@@ -124,6 +150,7 @@ def handle_api_delete(
     headers: dict[str, str],
     *,
     exercise_history: Any,
+    worker_deps: Any | None = None,
     dashboard_password: str | None = None,
 ) -> WebResponse:
     if not is_authorized(headers, dashboard_password):
@@ -138,6 +165,17 @@ def handle_api_delete(
             if not deleted:
                 return WebResponse.json(404, {"error": "activity not found"})
             return WebResponse.json(200, {"deleted": True, "id": int(raw_id)})
+        if path == "/api/dashboard/readiness":
+            raw_date = query.get("date")
+            if not raw_date:
+                return WebResponse.json(400, {"error": "missing date"})
+            repo = getattr(worker_deps, "readiness_repo", None)
+            if repo is None:
+                return WebResponse.json(503, {"error": "Readiness repository is unavailable."})
+            deleted = repo.delete(date.fromisoformat(raw_date))
+            if not deleted:
+                return WebResponse.json(404, {"error": "readiness entry not found"})
+            return WebResponse.json(200, {"deleted": True, "date": raw_date})
         return WebResponse.json(404, {"error": "not found"})
     except ValueError as exc:
         return WebResponse.json(400, {"error": str(exc)})
@@ -200,6 +238,12 @@ def handle_api_post(
         if path == "/api/dashboard/chat/forget":
             return _handle_chat_forget(worker_deps)
 
+        if path == "/api/dashboard/muscles":
+            return _handle_muscle_override(payload, worker_deps)
+
+        if path == "/api/dashboard/readiness":
+            return _handle_readiness_upsert(payload, profile_repo=profile_repo, worker_deps=worker_deps)
+
         return WebResponse.json(404, {"error": "not found"})
     except ValueError as exc:
         return WebResponse.json(400, {"error": str(exc)})
@@ -260,6 +304,84 @@ def _handle_chat_forget(worker_deps: Any | None) -> WebResponse:
     if session_mgr is not None and owner_chat_id is not None:
         session_mgr.forget(owner_chat_id)
     return WebResponse.json(200, {"cleared": True})
+
+
+def _handle_muscle_override(payload: dict[str, Any], worker_deps: Any | None) -> WebResponse:
+    repo = getattr(worker_deps, "muscle_map_repo", None)
+    if repo is None:
+        return WebResponse.json(503, {"error": "Muscle-map repository is unavailable."})
+
+    display_name = str(payload.get("display_name") or "").strip()
+    primary = [str(g).strip().lower() for g in (payload.get("primary_groups") or []) if str(g).strip()]
+    secondary = [str(g).strip().lower() for g in (payload.get("secondary_groups") or []) if str(g).strip()]
+    if not display_name or not primary:
+        return WebResponse.json(400, {"error": "display_name and at least one primary muscle group are required."})
+    invalid = [g for g in primary + secondary if g not in ALLOWED_GROUPS]
+    if invalid:
+        return WebResponse.json(400, {"error": f"Invalid muscle group(s): {invalid}"})
+    secondary = [g for g in secondary if g not in primary]
+    key = normalize_exercise_name(display_name)
+    repo.save(key, display_name, primary, secondary, source="manual")
+    return WebResponse.json(
+        200,
+        {
+            "exercise_key": key,
+            "display_name": display_name,
+            "primary_groups": primary,
+            "secondary_groups": secondary,
+            "source": "manual",
+        },
+    )
+
+
+def _handle_readiness_upsert(
+    payload: dict[str, Any],
+    *,
+    profile_repo: Any,
+    worker_deps: Any | None,
+) -> WebResponse:
+    repo = getattr(worker_deps, "readiness_repo", None)
+    if repo is None:
+        return WebResponse.json(503, {"error": "Readiness repository is unavailable."})
+
+    raw_date = str(payload.get("log_date") or "").strip()
+    log_date = date.fromisoformat(raw_date) if raw_date else datetime.now(timezone.utc).date()
+
+    def _opt_float(name: str) -> float | None:
+        v = payload.get(name)
+        return None if v in (None, "") else float(v)
+
+    def _opt_int(name: str) -> int | None:
+        v = payload.get(name)
+        return None if v in (None, "") else int(v)
+
+    bw = _opt_float("bodyweight_kg")
+    sleep = _opt_float("sleep_hours")
+    sore = _opt_int("soreness")
+    energy = _opt_int("energy")
+    if bw is not None and bw <= 0:
+        return WebResponse.json(400, {"error": "bodyweight_kg must be positive."})
+    if sleep is not None and not (0 <= sleep <= 24):
+        return WebResponse.json(400, {"error": "sleep_hours must be between 0 and 24."})
+    if sore is not None and not (1 <= sore <= 10):
+        return WebResponse.json(400, {"error": "soreness must be between 1 and 10."})
+    if energy is not None and not (1 <= energy <= 10):
+        return WebResponse.json(400, {"error": "energy must be between 1 and 10."})
+
+    entry = repo.upsert(
+        log_date=log_date,
+        bodyweight_kg=bw,
+        sleep_hours=sleep,
+        soreness=sore,
+        energy=energy,
+        notes=str(payload.get("notes") or "")[:300],
+    )
+    if bw is not None:
+        try:
+            profile_repo.update(bodyweight_kg=bw)
+        except Exception:
+            logger.exception("Could not mirror readiness bodyweight to athlete_profile.")
+    return WebResponse.json(200, {"entry": entry})
 
 
 def _handle_chat_message(payload: dict[str, Any], worker_deps: Any | None) -> WebResponse:
